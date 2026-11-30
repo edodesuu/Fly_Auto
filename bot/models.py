@@ -1,6 +1,7 @@
 """Модели трипов биржи sentry."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 
@@ -25,10 +26,25 @@ class Trip:
     pay: float
     passengers: int
     service_level: str
+    dropoff_at: str | None = None  # плановое время DO, тот же формат
 
     @property
     def pay_per_mile(self) -> float:
         return self.pay / self.mileage if self.mileage > 0 else 0.0
+
+    @property
+    def duration_minutes(self) -> float | None:
+        """Плановое время в пути PU→DO; None, если DO не задан или раньше PU."""
+        if not self.dropoff_at:
+            return None
+        delta = datetime.fromisoformat(self.dropoff_at) - datetime.fromisoformat(self.pickup_at)
+        minutes = delta.total_seconds() / 60
+        return minutes if minutes > 0 else None
+
+    @property
+    def pay_per_hour(self) -> float | None:
+        minutes = self.duration_minutes
+        return self.pay / minutes * 60 if minutes else None
 
 
 @dataclass(frozen=True)
@@ -74,4 +90,5 @@ def parse_trip(raw: dict[str, Any]) -> Trip:
         pay=float(prices.get("delivery_cost") or 0),
         passengers=int(leg.get("passenger_count") or 1),
         service_level=(leg.get("service_level") or {}).get("code", ""),
+        dropoff_at=raw.get("scheduled_drop_off_timestamp") or None,
     )

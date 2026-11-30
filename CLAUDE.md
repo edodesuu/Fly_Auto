@@ -20,11 +20,13 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 
 ## Архитектура бота
 
-- `sentry.py` — `SentryClient`: вход и перелогин при 401, загрузка биржи → `models.parse_trip`.
+- `sentry.py` — `SentryClient`: вход и перелогин при истёкшей сессии (`_is_session_lost`: 401/403/419/440, «expired», HTML вместо JSON), загрузка биржи → `models.parse_trip`.
 - `scanner.py` — `Scanner` держит предстоящие трипы и множество виденных ID; `scan()` возвращает новые трипы и даблы, где участвует новый трип.
 - `scoring.py` — `find_doubles`: кандидаты по порогам `DoubleRules`, затем жадно по сумме оплаты, каждый трип максимум в одной паре.
 - `__main__.py` — `scan_loop` рассылает уведомления всем из `ALLOWED_USER_IDS`, кто не на `/pause`; первый скан только запоминает трипы, без спама.
-- `handlers.py` — команды `/top`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., state=...)`).
+- `rules.py` — правила «хорошего» трипа (мин. цена по милям, 10–20 mi не дольше 30 мин PU→DO), `/big` от $50, ранжирование по $/час.
+- `counties.py` — сокращения районов (bk, qn, mn, bx, si) для `/top bk qn`.
+- `handlers.py` — команды `/top`, `/big`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., state=...)`).
 - `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
 
 Состояние (виденные трипы, паузы) только в памяти: после перезапуска первый скан снова «тихий».

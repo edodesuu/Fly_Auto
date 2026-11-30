@@ -7,11 +7,13 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardMarkup
 
 from bot.access import AllowListMiddleware
 from bot.config import Settings, load_settings
 from bot.formatting import chunk_lines, double_keyboard, double_text, trip_line
 from bot.handlers import router
+from bot.rules import BIG_PAY, is_big, is_good, rank_key
 from bot.scanner import Scanner, ScanResult
 from bot.sentry import SentryClient
 from bot.state import BotState
@@ -23,16 +25,21 @@ DOUBLES_LIMIT = 5
 
 
 async def notify(bot: Bot, settings: Settings, state: BotState, result: ScanResult) -> None:
-    """Рассылает новые дабл трипы и топ новых трипов всем, кто не на паузе."""
+    """Рассылает новые дабл трипы, трипы от $50 и хорошие новые трипы всем, кто не на паузе."""
+    messages: list[tuple[str, InlineKeyboardMarkup | None]]
     if result.first_run:
         messages = [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов. "
-                     "Дальше присылаю только новые. /top и /doubles — что есть сейчас.", None)]
+                     "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
     else:
         messages = [(double_text(d), double_keyboard(d)) for d in result.new_doubles[:DOUBLES_LIMIT]]
-        if result.fresh:
-            best = sorted(result.fresh, key=lambda t: t.pay_per_mile, reverse=True)[:TOP_NEW_LIMIT]
-            header = f"🆕 <b>Новых трипов: {len(result.fresh)}</b>, лучшие по $/миле:"
-            messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in best])]
+        big = sorted((t for t in result.fresh if is_big(t)), key=lambda t: t.pay, reverse=True)
+        if big:
+            header = f"💎 <b>Новые трипы от ${BIG_PAY:.0f}: {len(big)}</b>"
+            messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in big])]
+        good = sorted((t for t in result.fresh if is_good(t) and not is_big(t)), key=rank_key, reverse=True)
+        if good:
+            header = f"🆕 <b>Новые хорошие трипы: {len(good)}</b>"
+            messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in good[:TOP_NEW_LIMIT]])]
 
     for chat_id in settings.allowed_user_ids - state.paused:
         for text, keyboard in messages:

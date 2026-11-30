@@ -11,11 +11,15 @@ MESSAGE_LIMIT = 4000
 
 
 def trip_line(t: Trip) -> str:
-    """Короткая строка трипа: ID со ссылкой на маршрут, время, районы, мили, цена."""
+    """Короткая строка трипа: ID со ссылкой на маршрут, время PU–DO, районы, мили, минуты, цена."""
+    times = t.pickup_at[11:16] + (f"–{t.dropoff_at[11:16]}" if t.dropoff_at else "")
+    minutes = t.duration_minutes
+    per_hour = t.pay_per_hour
     return (
         f'<a href="{maps_link(t.pickup, t.dropoff)}">{escape(t.trip_id)}</a> '
-        f"<b>{t.pickup_at[11:16]}</b> {escape(t.pickup_county)} → {escape(t.dropoff_county)} · "
-        f"{t.mileage:.1f} mi · <b>${t.pay:.2f}</b> · ${t.pay_per_mile:.2f}/mi"
+        f"<b>{times}</b> {escape(t.pickup_county)} → {escape(t.dropoff_county)} · "
+        f"{t.mileage:.1f} mi" + (f" · {round(minutes)} мин" if minutes else "") +
+        f" · <b>${t.pay:.2f}</b>" + (f" · ${per_hour:.0f}/ч" if per_hour else "")
     )
 
 

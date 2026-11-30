@@ -4,7 +4,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from bot.counties import ANY, matches
 from bot.models import DoubleTrip, Trip
+from bot.rules import is_big, is_good, rank_key
 from bot.scoring import find_doubles
 from bot.sentry import SentryClient
 
@@ -49,8 +51,17 @@ class Scanner:
         self.scans += 1
         return ScanResult(len(trips), upcoming, fresh, new_doubles, first_run)
 
-    def top_by_pay_per_mile(self, n: int) -> list[Trip]:
-        return sorted(self.upcoming, key=lambda t: t.pay_per_mile, reverse=True)[:n]
+    def top_good(self, n: int, pickup: str = ANY, dropoff: str = ANY) -> list[Trip]:
+        """Хорошие по правилам трипы маршрута pickup→dropoff, лучшие по $/час."""
+        found = [
+            t for t in self.upcoming
+            if is_good(t) and matches(t.pickup_county, pickup) and matches(t.dropoff_county, dropoff)
+        ]
+        return sorted(found, key=rank_key, reverse=True)[:n]
+
+    def big(self) -> list[Trip]:
+        """Трипы от $50, самые дорогие сверху."""
+        return sorted((t for t in self.upcoming if is_big(t)), key=lambda t: t.pay, reverse=True)
 
     def doubles(self) -> list[DoubleTrip]:
         return find_doubles(self.upcoming)

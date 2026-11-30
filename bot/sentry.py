@@ -1,5 +1,6 @@
 """Клиент недокументированного REST API nemt.sentryms.com."""
 
+import json
 import logging
 from typing import Any
 from urllib.parse import unquote
@@ -22,6 +23,20 @@ EXPAND = ",".join([
     "leg.drop_off.location.county",
     "leg.drop_off.location.time_zone",
 ])
+
+
+AUTH_STATUSES = frozenset({401, 403, 419, 440})
+
+
+def _is_session_lost(status: int, body: str) -> bool:
+    """Признаки истёкшей сессии: статус авторизации или «expired» в ответе."""
+    if status in AUTH_STATUSES:
+        return True
+    head = body[:500].lstrip()
+    if head.startswith("["):  # обычный список трипов
+        return False
+    lowered = head.lower()
+    return "expired" in lowered or "unauthorized" in lowered or "<html" in lowered
 
 
 class SentryError(Exception):
@@ -78,15 +93,19 @@ class SentryClient:
                     "Accept": "application/json",
                 },
             ) as r:
-                if r.status == 401:
+                text = await r.text()
+                if _is_session_lost(r.status, text):
+                    # Следующий скан начнётся с нового входа, даже если перелогин сейчас не удался.
+                    self._token = None
                     if attempt == 0 and self._password:
+                        log.warning("Сессия sentry истекла (%s), перезахожу", r.status)
                         await self.login()
                         continue
-                    raise UnauthorizedError("sentry: 401 — токен устарел")
+                    raise UnauthorizedError(f"sentry: сессия истекла ({r.status})")
                 if r.status != 200:
                     raise SentryError(f"sentry ответил {r.status} {r.reason}")
-                return await r.json(content_type=None)
-        raise UnauthorizedError("sentry: 401 после перелогина")
+                return json.loads(text)
+        raise UnauthorizedError("sentry: сессия истекла и после перезахода")
 
     async def fetch_marketplace(self, date_min: str, date_max: str) -> list[Trip]:
         """Все свободные трипы биржи за даты (включительно)."""
