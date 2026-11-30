@@ -1,6 +1,7 @@
 import {formatDouble, formatTrip} from './format.ts';
 import {findDoubles, payPerMile} from './scoring.ts';
-import {fetchMarketplace} from './sentry-client.ts';
+import {loginSentry} from './sentry-auth.ts';
+import {UnauthorizedError, fetchMarketplace} from './sentry-client.ts';
 
 const DAY_MS = 86_400_000;
 const seen = new Set<number>();
@@ -42,10 +43,22 @@ async function tick(auth: string): Promise<void> {
     .forEach((t) => console.log(formatTrip(t)));
 }
 
+/** Получает токен: входом по логину/паролю, если они заданы, иначе из SENTRY_AUTH. */
+async function obtainToken(): Promise<string | null> {
+  const login = process.env['SENTRY_LOGIN'];
+  const password = process.env['SENTRY_PASSWORD'];
+  if (login && password) {
+    const token = await loginSentry(login, password);
+    console.log('Вошёл в sentry, получен новый токен');
+    return token;
+  }
+  return process.env['SENTRY_AUTH'] || null;
+}
+
 async function main(): Promise<void> {
-  const auth = process.env['SENTRY_AUTH'];
+  let auth = await obtainToken();
   if (!auth) {
-    console.error('Нет SENTRY_AUTH в .env (см. .env.example)');
+    console.error('Нет SENTRY_LOGIN/SENTRY_PASSWORD или SENTRY_AUTH в .env (см. .env.example)');
     process.exitCode = 1;
     return;
   }
@@ -53,9 +66,18 @@ async function main(): Promise<void> {
   const once = process.argv.includes('--once');
   for (;;) {
     try {
-      await tick(auth);
+      try {
+        await tick(auth);
+      } catch (err) {
+        if (!(err instanceof UnauthorizedError) || !process.env['SENTRY_PASSWORD']) throw err;
+        auth = (await obtainToken()) ?? auth;
+        await tick(auth);
+      }
     } catch (err) {
-      console.error(`Ошибка опроса: ${err instanceof Error ? err.message : String(err)}`);
+      const hint = err instanceof UnauthorizedError
+        ? '. Задай SENTRY_LOGIN и SENTRY_PASSWORD в .env для автовхода'
+        : '';
+      console.error(`Ошибка опроса: ${err instanceof Error ? err.message : String(err)}${hint}`);
     }
     if (once) return;
     await new Promise((r) => setTimeout(r, pollMs));

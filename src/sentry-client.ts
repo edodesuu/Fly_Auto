@@ -12,6 +12,13 @@ const EXPAND = [
   'leg.drop_off.location.time_zone',
 ].join(',');
 
+/** Токен сессии отклонён сервером (401). */
+export class UnauthorizedError extends Error {
+  constructor() {
+    super('sentry: 401 — токен сессии устарел');
+  }
+}
+
 /** Фильтры запроса к бирже. */
 export interface MarketplaceQuery {
   dateMin: string;
@@ -46,9 +53,7 @@ export async function fetchMarketplace(
       },
     });
     if (res.status === 401) {
-      throw new Error(
-        'sentry: 401 — токен сессии устарел. Скопируй новый Authorization из DevTools в SENTRY_AUTH (.env)',
-      );
+      throw new UnauthorizedError();
     }
     if (!res.ok) {
       throw new Error(`sentry ответил ${res.status} ${res.statusText}`);
