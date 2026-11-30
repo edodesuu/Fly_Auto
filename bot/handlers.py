@@ -50,6 +50,10 @@ HELP = (
     "/triples [откуда] [куда] [время] — по 3 трипа на одну машину\n"
     "/multi [откуда] [куда] [время] — 3 и больше трипов по одному маршруту\n"
     "   группы не фильтруются по цене — главное, что по пути; каждый трип только в одной группе\n"
+    "/driver &lt;имя&gt; [время] — план трипов под водителя из ASM, напр. /driver Kozim 8-12: от его "
+    "локации цепочка с упором на мульти/триплы/даблы; бот следит и шлёт замену, если трип ушёл или "
+    "нашлось лучше\n"
+    "/drivers — за кем слежу · /driver_off [имя] — снять (без имени — всех)\n"
     "/time 8-12 — окно времени pickup для всего: уведомлений и всех списков\n"
     "   /time 07:30-10:15 · /time 22-02 (через полночь) · /time off — снять · /time — текущее\n"
     "/status — последний скан, число трипов, окно, ошибки\n"
@@ -66,6 +70,9 @@ COMMANDS = [
     BotCommand(command="doubles", description="Дабл трипы: /doubles bk qn 8-12"),
     BotCommand(command="triples", description="Трипл трипы (3 по одному маршруту)"),
     BotCommand(command="multi", description="3+ трипа по одному маршруту"),
+    BotCommand(command="driver", description="План под водителя: /driver Kozim 8-12"),
+    BotCommand(command="drivers", description="За какими водителями слежу"),
+    BotCommand(command="driver_off", description="Снять слежение за водителем"),
     BotCommand(command="time", description="Окно времени pickup: /time 8-12, /time off"),
     BotCommand(command="status", description="Состояние сканера"),
     BotCommand(command="pause", description="Выключить уведомления"),

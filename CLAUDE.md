@@ -46,6 +46,12 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 - Вход (из JS сайта): `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, он и идёт в `Basic`. Реализовано в `sentry-auth.ts`; при 401 монитор перелогинивается. Возможны captcha (`captcha_required`) и MFA (409 `MultiFactorAuthRequired`) — не поддержаны.
 - Запрос Take Trip ещё не найден — нужен HAR с нажатием кнопки.
 
+## ASM (локации водителей)
+
+ASM — .NET-программа в `C:\Access Service Manager`, ходит напрямую в Oracle разработчика (`asm.transintel.com:1521`, схема `MTF`); хост/сервис/логин — из `ASM.exe.Config`, пароль — `ASM_DB_PASSWORD`. Договорённость с владельцем: **только чтение и без нагрузки** — `bot/asm.py` пропускает лишь SELECT, сессия `READ ONLY`, одно соединение, кэш 60 с. SQL в DLL нет (имена колонок есть: `CAR_LATITUDE`, `LAST_KNOWN_LAT_LON_UPD_DT`…); таблицы ищутся `scripts/asm_discover.py` по `all_tab_columns`, запрос локаций — `ASM_DRIVERS_SQL`.
+
+`planner.py` — жадная цепочка блоков (группы из `find_groups` + одиночные) от локации водителя в окне времени; время в пути по прямой ×1.3 при 15 mph. `dispatch.py`/`driver_handlers.py` — `/driver`, слежения в `BotState.watches`, пересчёт каждый скан в `replan_watches` (замена при уходе трипа или выигрыше ≥10%); трипы одного плана не предлагаются другим водителям.
+
 ## Данные
 
 `*.har` и `.env` в `.gitignore`: HAR содержат авторизацию и персональные данные пациентов (HIPAA) — не коммитить и не выводить их содержимое целиком. `context/` — скриншоты ACM.

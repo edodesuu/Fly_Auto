@@ -2,13 +2,14 @@
 
 import inspect
 
-from bot import handlers
+from bot import driver_handlers, handlers
 
 
 def test_handlers_do_not_use_reserved_state_name() -> None:
-    for name, fn in vars(handlers).items():
-        if inspect.iscoroutinefunction(fn):
-            assert "state" not in inspect.signature(fn).parameters, name
+    for module in (handlers, driver_handlers):
+        for name, fn in vars(module).items():
+            if inspect.iscoroutinefunction(fn):
+                assert "state" not in inspect.signature(fn).parameters, name
 
 
 def test_help_lists_every_menu_command() -> None:

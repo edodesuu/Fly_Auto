@@ -10,6 +10,10 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardMarkup
 
 from bot.access import AllowListMiddleware
+from bot.asm import ASM_DRIVERS_SQL, AsmClient, read_asm_config
+from bot.dispatch import plan_for
+from bot.driver_handlers import router as driver_router, send_plan
+from bot.planner import is_better
 from bot.config import Settings, load_settings
 from bot.formatting import chunk_lines, group_keyboard, group_text, trip_line
 from bot.handlers import COMMANDS, router
@@ -60,7 +64,31 @@ async def notify(bot: Bot, settings: Settings, state: BotState, result: ScanResu
                 break
 
 
-async def scan_loop(bot: Bot, settings: Settings, scanner: Scanner, state: BotState) -> None:
+async def replan_watches(bot: Bot, scanner: Scanner, state: BotState, asm: AsmClient | None) -> None:
+    """Пересчитывает планы /driver: заменяет, если трип ушёл с биржи или нашёлся вариант лучше."""
+    if asm is None or not state.watches:
+        return
+    drivers = {d.driver_id: d for d in await asm.drivers()}
+    available = {t.id for t in scanner.upcoming}
+    for watch in list(state.watches.values()):
+        driver = drivers.get(watch.driver_id)
+        if driver is None:
+            continue
+        new = plan_for(driver, watch.window, scanner, state.reserved_trip_ids(except_driver=watch.driver_id))
+        gone = watch.plan.trip_ids - available
+        if gone:
+            title = f"♻️ Трипы ушли с биржи ({len(gone)}), новый план"
+        elif is_better(new, watch.plan):
+            title = f"♻️ Замена лучше: ${watch.plan.pay:.2f} → ${new.pay:.2f}"
+        else:
+            continue
+        watch.plan = new
+        await send_plan(bot, driver, watch, title)
+
+
+async def scan_loop(
+    bot: Bot, settings: Settings, scanner: Scanner, state: BotState, asm: AsmClient | None
+) -> None:
     while True:
         try:
             result = await scanner.scan()
@@ -68,6 +96,7 @@ async def scan_loop(bot: Bot, settings: Settings, scanner: Scanner, state: BotSt
             log.info("Скан: на бирже %d, новых %d, даблов %d",
                      result.total, len(result.fresh), len(result.new_doubles))
             await notify(bot, settings, state, result)
+            await replan_watches(bot, scanner, state, asm)
         except SessionTakenError as e:
             state.last_error = str(e)
             log.warning("Sentry: %s", e)
@@ -85,17 +114,23 @@ async def main() -> None:
     client = SentryClient(settings.sentry_login, settings.sentry_password, settings.sentry_auth)
     scanner = Scanner(client)
     state = BotState()
+    asm = AsmClient(read_asm_config(), settings.asm_db_password, ASM_DRIVERS_SQL) if settings.asm_db_password else None
+    if asm is None:
+        log.warning("ASM_DB_PASSWORD не задан: /driver отключён")
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(scanner=scanner, bot_state=state)
+    dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm)
     dp.message.outer_middleware(AllowListMiddleware(settings.allowed_user_ids))
     dp.include_router(router)
+    dp.include_router(driver_router)
     await bot.set_my_commands(COMMANDS)
-    loop_task = asyncio.create_task(scan_loop(bot, settings, scanner, state))
+    loop_task = asyncio.create_task(scan_loop(bot, settings, scanner, state, asm))
     try:
         await dp.start_polling(bot)
     finally:
         loop_task.cancel()
         await client.close()
+        if asm is not None:
+            asm.close()
         await bot.session.close()
 
 

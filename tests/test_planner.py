@@ -1,0 +1,52 @@
+from datetime import datetime
+
+from bot.asm import DriverLocation, find_driver
+from bot.models import Point, Trip
+from bot.planner import Plan, drive_minutes, is_better, plan_route
+from bot.timefilter import TimeWindow
+
+HOME = Point(40.65, -73.95)  # Бруклин
+NEAR_HOME = Point(40.655, -73.952)
+NEAR_HOME_2 = Point(40.656, -73.951)
+QUEENS = Point(40.72, -73.80)
+NEAR_QUEENS = Point(40.722, -73.802)
+FAR = Point(40.88, -73.85)  # Бронкс
+WIN = TimeWindow("08:00", "12:00")
+
+
+def trip(i: int, pu: str, do: str, pick: Point, drop: Point, pay: float) -> Trip:
+    return Trip(i, f"T{i}", f"2026-11-30 {pu}:00", "Kings", "Queens", "", "", pick, drop, 8, pay, 1, "",
+                f"2026-11-30 {do}:00")
+
+
+def test_drive_minutes_reasonable() -> None:
+    assert 20 < drive_minutes(HOME, QUEENS) < 50
+
+
+def test_plan_prefers_double_near_driver_and_chains() -> None:
+    a = trip(1, "08:30", "09:00", NEAR_HOME, QUEENS, 30)
+    b = trip(2, "08:35", "09:05", NEAR_HOME_2, NEAR_QUEENS, 30)
+    far = trip(3, "08:30", "09:00", FAR, QUEENS, 35)
+    nxt = trip(4, "09:20", "09:50", NEAR_QUEENS, HOME, 28)
+    plan = plan_route(HOME, datetime(2026, 11, 30, 8, 0), [far, a, b, nxt], WIN)
+    assert [sorted(t.id for t in leg.block.trips) for leg in plan.legs] == [[1, 2], [4]]
+
+
+def test_plan_skips_unreachable_and_outside_window() -> None:
+    late = trip(1, "08:05", "08:30", FAR, QUEENS, 50)  # из Бруклина в Бронкс за 5 минут не успеть
+    outside = trip(2, "13:00", "13:30", NEAR_HOME, QUEENS, 50)
+    assert plan_route(HOME, datetime(2026, 11, 30, 8, 0), [late, outside], WIN).legs == []
+
+
+def test_exclude_and_is_better() -> None:
+    a = trip(1, "08:30", "09:00", NEAR_HOME, QUEENS, 30)
+    assert plan_route(HOME, datetime(2026, 11, 30, 8, 0), [a], WIN, exclude={1}).legs == []
+    one = plan_route(HOME, datetime(2026, 11, 30, 8, 0), [a], WIN)
+    assert is_better(one, Plan()) and not is_better(one, one)
+
+
+def test_find_driver_by_first_or_last_name() -> None:
+    ds = [DriverLocation("1", "ADIL, UZAIR", "LF-0050", None, None),
+          DriverLocation("2", "AKHMEDOV, AKHMADJAN", "LF-0063", None, None)]
+    assert [d.driver_id for d in find_driver(ds, "uzair")] == ["1"]
+    assert [d.driver_id for d in find_driver(ds, "akh")] == ["2"]

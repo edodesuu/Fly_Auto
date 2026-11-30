@@ -2,7 +2,19 @@
 
 from dataclasses import dataclass, field
 
+from bot.planner import Plan
 from bot.timefilter import TimeWindow
+
+
+@dataclass
+class DriverWatch:
+    """Слежение /driver: план для водителя, который бот пересчитывает каждый скан."""
+
+    chat_id: int
+    driver_id: str
+    driver_name: str
+    window: TimeWindow
+    plan: Plan
 
 
 @dataclass
@@ -10,4 +22,12 @@ class BotState:
     paused: set[int] = field(default_factory=set)
     # Окно времени pickup по чатам: применяется к уведомлениям и всем командам.
     windows: dict[int, TimeWindow] = field(default_factory=dict)
+    # Слежения /driver по ID водителя ASM.
+    watches: dict[str, DriverWatch] = field(default_factory=dict)
     last_error: str | None = None
+
+    def reserved_trip_ids(self, except_driver: str | None = None) -> set[int]:
+        """Трипы, уже предложенные другим водителям, — чтобы не отдать один трип двоим."""
+        return {
+            tid for did, w in self.watches.items() if did != except_driver for tid in w.plan.trip_ids
+        }
