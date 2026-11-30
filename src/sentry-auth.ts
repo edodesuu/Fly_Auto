@@ -1,4 +1,6 @@
 const ORIGIN = 'https://nemt.sentryms.com';
+/** Cookie, в которой start-session возвращает токен для заголовка `Basic`. */
+const TOKEN_COOKIE = 'Ambulette-Rest-Authorization';
 
 /** Простейшее хранилище cookie между запросами входа. */
 class CookieJar {
@@ -34,7 +36,7 @@ async function call(jar: CookieJar, path: string, init: RequestInit = {}): Promi
 
 /**
  * Входит в sentry по логину и паролю так же, как веб-клиент:
- * csrf-token → start-session → auth/user. Возвращает access_token для заголовка `Basic`.
+ * csrf-token → start-session. Возвращает токен из cookie для заголовка `Basic`.
  */
 export async function loginSentry(username: string, password: string): Promise<string> {
   const jar = new CookieJar();
@@ -48,15 +50,9 @@ export async function loginSentry(username: string, password: string): Promise<s
     const text = await start.text();
     throw new Error(`вход в sentry не удался: ${start.status} ${text.slice(0, 200)}`);
   }
-  const userRes = await call(jar, '/auth/user');
-  if (!userRes.ok) {
-    throw new Error(`sentry не вернул пользователя после входа: ${userRes.status}`);
+  const token = jar.get(TOKEN_COOKIE);
+  if (!token) {
+    throw new Error(`sentry не выдал cookie ${TOKEN_COOKIE} после входа`);
   }
-  const user: unknown = await userRes.json();
-  const token =
-    typeof user === 'object' && user !== null && 'access_token' in user ? user.access_token : null;
-  if (typeof token !== 'string' || token === '') {
-    throw new Error('в ответе /auth/user нет access_token');
-  }
-  return token;
+  return decodeURIComponent(token);
 }

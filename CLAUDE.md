@@ -33,7 +33,7 @@ Node 22 запускает `.ts` напрямую (type stripping), сборки
 - Трипы своей компании: `GET /rest/view/transportation_provider_trips_data_active.json?transportation_provider.id=1150`.
 - Маршрут трипа: `GET /rest/trips/{id}/route.json?encode_polyline=true` (пробег, `duration` в секундах).
 - Время в ответах — нью-йоркское, строкой `YYYY-MM-DD HH:MM:SS`; сравнивается строкой с «сейчас» в `America/New_York`.
-- Вход (из JS сайта): `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} (cookie PHPSESSID) → `GET /auth/user` → `access_token`, он и идёт в `Basic`. Реализовано в `sentry-auth.ts`; при 401 монитор перелогинивается. Возможны captcha (`captcha_required`) и MFA (409 `MultiFactorAuthRequired`) — не поддержаны.
+- Вход (из JS сайта): `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, он и идёт в `Basic`. Реализовано в `sentry-auth.ts`; при 401 монитор перелогинивается. Возможны captcha (`captcha_required`) и MFA (409 `MultiFactorAuthRequired`) — не поддержаны.
 - Запрос Take Trip ещё не найден — нужен HAR с нажатием кнопки.
 
 ## Данные
