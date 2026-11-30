@@ -4,6 +4,7 @@ from bot.counties import ANY, parse_route
 from bot.models import Point, Trip
 from bot.rules import is_big, is_good, min_pay, rank_key
 from bot.sentry import _is_session_lost
+from bot.timefilter import TimeWindow, by_time, parse_window, split_window
 
 P = Point(40.7, -73.9)
 
@@ -64,3 +65,37 @@ def test_session_lost_detection() -> None:
     assert _is_session_lost(200, "<html>login</html>")
     assert not _is_session_lost(200, '[{"id":1,"note":"expired"}]')
     assert not _is_session_lost(500, '{"message":"db error"}')
+
+
+def at(hhmm: str, pay: float = 30) -> Trip:
+    return Trip(1, "T", f"2026-11-30 {hhmm}:00", "K", "Q", "", "", P, P, 5, pay, 1, "")
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("8-12", ("08:00", "12:00")),
+    ("07:30-10:15", ("07:30", "10:15")),
+    ("22-02", ("22:00", "02:00")),
+    ("8-24", ("08:00", "23:59")),
+    ("25-26", None),
+    ("bk", None),
+])
+def test_parse_window(text: str, expected: tuple[str, str] | None) -> None:
+    w = parse_window(text)
+    assert (w.start, w.end) == expected if w else expected is None
+
+
+def test_window_contains_and_overnight() -> None:
+    day = TimeWindow("08:00", "12:00")
+    assert day.contains(at("08:00")) and day.contains(at("12:00")) and not day.contains(at("12:01"))
+    night = TimeWindow("22:00", "02:00")
+    assert night.contains(at("23:30")) and night.contains(at("01:00")) and not night.contains(at("10:00"))
+
+
+def test_split_window_leaves_route() -> None:
+    w, rest = split_window("bk qn 8-12")
+    assert w == TimeWindow("08:00", "12:00") and rest == "bk qn"
+    assert split_window(None) == (None, "")
+
+
+def test_by_time_orders_by_pickup() -> None:
+    assert [t.pickup_at[11:16] for t in by_time([at("10:00"), at("07:15"), at("08:30")])] == ["07:15", "08:30", "10:00"]

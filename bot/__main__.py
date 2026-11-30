@@ -14,9 +14,10 @@ from bot.config import Settings, load_settings
 from bot.formatting import chunk_lines, double_keyboard, double_text, trip_line
 from bot.handlers import router
 from bot.rules import BIG_PAY, is_big, is_good, rank_key
-from bot.scanner import Scanner, ScanResult
-from bot.sentry import SentryClient
+from bot.scanner import Scanner, ScanResult, doubles_in_window
+from bot.sentry import SentryClient, SessionTakenError
 from bot.state import BotState
+from bot.timefilter import TimeWindow, by_time, in_window
 
 log = logging.getLogger("bot")
 
@@ -24,25 +25,33 @@ TOP_NEW_LIMIT = 10
 DOUBLES_LIMIT = 5
 
 
-async def notify(bot: Bot, settings: Settings, state: BotState, result: ScanResult) -> None:
-    """Рассылает новые дабл трипы, трипы от $50 и хорошие новые трипы всем, кто не на паузе."""
-    messages: list[tuple[str, InlineKeyboardMarkup | None]]
+def build_messages(result: ScanResult, window: TimeWindow | None) -> list[tuple[str, InlineKeyboardMarkup | None]]:
+    """Сообщения о новом на бирже для чата с окном времени; всё по времени pickup."""
     if result.first_run:
-        messages = [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов. "
-                     "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
-    else:
-        messages = [(double_text(d), double_keyboard(d)) for d in result.new_doubles[:DOUBLES_LIMIT]]
-        big = sorted((t for t in result.fresh if is_big(t)), key=lambda t: t.pay, reverse=True)
-        if big:
-            header = f"💎 <b>Новые трипы от ${BIG_PAY:.0f}: {len(big)}</b>"
-            messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in big])]
-        good = sorted((t for t in result.fresh if is_good(t) and not is_big(t)), key=rank_key, reverse=True)
-        if good:
-            header = f"🆕 <b>Новые хорошие трипы: {len(good)}</b>"
-            messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in good[:TOP_NEW_LIMIT]])]
+        where = f" (окно ⏰ {window})" if window else ""
+        return [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов{where}. "
+                 "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
+    messages: list[tuple[str, InlineKeyboardMarkup | None]] = []
+    best_doubles = sorted(result.new_doubles, key=lambda d: d.total_pay, reverse=True)
+    for d in doubles_in_window(best_doubles[:DOUBLES_LIMIT * 4], window)[:DOUBLES_LIMIT]:
+        messages.append((double_text(d), double_keyboard(d)))
+    fresh = [t for t in result.fresh if in_window(t, window)]
+    big = by_time([t for t in fresh if is_big(t)])
+    if big:
+        header = f"💎 <b>Новые трипы от ${BIG_PAY:.0f}: {len(big)}</b>"
+        messages += [(m, None) for m in chunk_lines(header, [trip_line(t) for t in big])]
+    good = sorted((t for t in fresh if is_good(t) and not is_big(t)), key=rank_key, reverse=True)
+    if good:
+        header = f"🆕 <b>Новые хорошие трипы: {len(good)}</b>"
+        lines = [trip_line(t) for t in by_time(good[:TOP_NEW_LIMIT])]
+        messages += [(m, None) for m in chunk_lines(header, lines)]
+    return messages
 
+
+async def notify(bot: Bot, settings: Settings, state: BotState, result: ScanResult) -> None:
+    """Рассылает каждому чату не на паузе новое на бирже в его окне времени."""
     for chat_id in settings.allowed_user_ids - state.paused:
-        for text, keyboard in messages:
+        for text, keyboard in build_messages(result, state.windows.get(chat_id)):
             try:
                 await bot.send_message(chat_id, text, reply_markup=keyboard, disable_web_page_preview=True)
             except TelegramAPIError as e:
@@ -59,6 +68,9 @@ async def scan_loop(bot: Bot, settings: Settings, scanner: Scanner, state: BotSt
             log.info("Скан: на бирже %d, новых %d, даблов %d",
                      result.total, len(result.fresh), len(result.new_doubles))
             await notify(bot, settings, state, result)
+        except SessionTakenError as e:
+            state.last_error = str(e)
+            log.warning("Sentry: %s", e)
         except Exception as e:  # noqa: BLE001 — цикл не должен падать от сбоя сети/sentry
             state.last_error = str(e)
             log.exception("Ошибка скана")

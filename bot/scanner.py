@@ -9,6 +9,7 @@ from bot.models import DoubleTrip, Trip
 from bot.rules import is_big, is_good, rank_key
 from bot.scoring import find_doubles
 from bot.sentry import SentryClient
+from bot.timefilter import TimeWindow, by_time, in_window
 
 NY = ZoneInfo("America/New_York")
 
@@ -51,17 +52,26 @@ class Scanner:
         self.scans += 1
         return ScanResult(len(trips), upcoming, fresh, new_doubles, first_run)
 
-    def top_good(self, n: int, pickup: str = ANY, dropoff: str = ANY) -> list[Trip]:
-        """Хорошие по правилам трипы маршрута pickup→dropoff, лучшие по $/час."""
+    def top_good(
+        self, n: int, pickup: str = ANY, dropoff: str = ANY, window: TimeWindow | None = None
+    ) -> list[Trip]:
+        """N лучших по $/час хороших трипов маршрута и окна, выданные по времени pickup."""
         found = [
             t for t in self.upcoming
-            if is_good(t) and matches(t.pickup_county, pickup) and matches(t.dropoff_county, dropoff)
+            if is_good(t) and in_window(t, window)
+            and matches(t.pickup_county, pickup) and matches(t.dropoff_county, dropoff)
         ]
-        return sorted(found, key=rank_key, reverse=True)[:n]
+        return by_time(sorted(found, key=rank_key, reverse=True)[:n])
 
-    def big(self) -> list[Trip]:
-        """Трипы от $50, самые дорогие сверху."""
-        return sorted((t for t in self.upcoming if is_big(t)), key=lambda t: t.pay, reverse=True)
+    def big(self, window: TimeWindow | None = None) -> list[Trip]:
+        """Трипы от $50 в окне, по времени pickup."""
+        return by_time([t for t in self.upcoming if is_big(t) and in_window(t, window)])
 
-    def doubles(self) -> list[DoubleTrip]:
-        return find_doubles(self.upcoming)
+    def doubles(self, window: TimeWindow | None = None) -> list[DoubleTrip]:
+        """Даблы, где оба трипа в окне, по времени первого pickup."""
+        return doubles_in_window(find_doubles(self.upcoming), window)
+
+
+def doubles_in_window(doubles: list[DoubleTrip], window: TimeWindow | None) -> list[DoubleTrip]:
+    found = [d for d in doubles if in_window(d.first, window) and in_window(d.second, window)]
+    return sorted(found, key=lambda d: d.first.pickup_at)

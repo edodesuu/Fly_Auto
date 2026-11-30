@@ -25,6 +25,7 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 - `scoring.py` — `find_doubles`: кандидаты по порогам `DoubleRules`, затем жадно по сумме оплаты, каждый трип максимум в одной паре.
 - `__main__.py` — `scan_loop` рассылает уведомления всем из `ALLOWED_USER_IDS`, кто не на `/pause`; первый скан только запоминает трипы, без спама.
 - `rules.py` — правила «хорошего» трипа (мин. цена по милям, 10–20 mi не дольше 30 мин PU→DO), `/big` от $50, ранжирование по $/час.
+- `timefilter.py` — окно времени pickup (`/time 8-12` на чат в `BotState.windows`, или в аргументах команды); применяется к уведомлениям и всем командам. Все списки выводятся по времени pickup (`by_time`).
 - `counties.py` — сокращения районов (bk, qn, mn, bx, si) для `/top bk qn`.
 - `handlers.py` — команды `/top`, `/big`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., state=...)`).
 - `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
@@ -32,6 +33,8 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 Состояние (виденные трипы, паузы) только в памяти: после перезапуска первый скан снова «тихий».
 
 ## API sentry (из HAR)
+
+- **Одна сессия на аккаунт**: новый вход тем же логином сразу делает прежний токен недействительным (проверено). Бот и браузер диспетчера под одним логином выбивают друг друга; `RELOGIN_COOLDOWN_SECONDS` не даёт боту перезаходить по кругу. Нужен отдельный логин для бота. Любой живой вход при отладке выбивает запущенного бота.
 
 - Авторизация: заголовок `Authorization: Basic <SENTRY_AUTH>` + `X-Requested-With: XMLHttpRequest`. Значение берётся из DevTools, хранится в `.env` (см. `.env.example`).
 - Биржа: `GET /rest/marketplace/trips.json` — фильтры `date_min`, `date_max`, `leg.mileage_min`, `leg.pick_up.location.county.name=*Kings*`, `page`, `page_size`. Цена в `prices.delivery_cost`, координаты в `leg.pick_up/drop_off.location.coordinates`.

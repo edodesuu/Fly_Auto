@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from typing import Any
 from urllib.parse import unquote
 
@@ -25,6 +26,8 @@ EXPAND = ",".join([
 ])
 
 
+# sentry допускает одну сессию на аккаунт; чаще перезаходить — выбивать браузер диспетчера.
+RELOGIN_COOLDOWN_SECONDS = 120
 AUTH_STATUSES = frozenset({401, 403, 419, 440})
 
 
@@ -47,6 +50,10 @@ class UnauthorizedError(SentryError):
     """Токен сессии отклонён (401)."""
 
 
+class SessionTakenError(UnauthorizedError):
+    """Сессию выбил вход тем же логином в другом месте (браузер диспетчера)."""
+
+
 class SentryClient:
     """Ходит в sentry; при 401 сам перелогинивается, если заданы логин и пароль."""
 
@@ -54,7 +61,11 @@ class SentryClient:
         self._login = login
         self._password = password
         self._token = token
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120))
+        self._last_login = 0.0
+        # Без cookie: старый PHPSESSID из прошлой сессии ломает запросы с новым токеном.
+        self._session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=120), cookie_jar=aiohttp.DummyCookieJar()
+        )
 
     async def close(self) -> None:
         await self._session.close()
@@ -78,6 +89,7 @@ class SentryClient:
         if cookie is None:
             raise SentryError(f"sentry не выдал cookie {TOKEN_COOKIE}")
         self._token = unquote(cookie.value)
+        self._last_login = time.monotonic()
         log.info("Вошёл в sentry, получен новый токен")
 
     async def _get_json(self, path: str, params: dict[str, str]) -> Any:
@@ -97,6 +109,14 @@ class SentryClient:
                 if _is_session_lost(r.status, text):
                     # Следующий скан начнётся с нового входа, даже если перелогин сейчас не удался.
                     self._token = None
+                    since_login = time.monotonic() - self._last_login
+                    if since_login < RELOGIN_COOLDOWN_SECONDS:
+                        # sentry держит одну сессию на аккаунт: кто-то вошёл тем же логином.
+                        # Сразу не перезаходим, чтобы не выбивать диспетчера по кругу.
+                        raise SessionTakenError(
+                            f"сессию перехватил другой вход тем же логином через {since_login:.0f} с; "
+                            f"перезайду не раньше чем через {RELOGIN_COOLDOWN_SECONDS} с после входа"
+                        )
                     if attempt == 0 and self._password:
                         log.warning("Сессия sentry истекла (%s), перезахожу", r.status)
                         await self.login()
