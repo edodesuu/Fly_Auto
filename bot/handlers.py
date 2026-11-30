@@ -33,7 +33,8 @@ HELP = (
     "🔗 дабл трипы — pickup-ы ближе 1.5 mi и 30 мин, drop-off-ы ближе 3 mi, до 4 пассажиров; "
     "кнопка «Общий маршрут»;\n"
     "💎 трипы от $50;\n"
-    "🆕 хорошие трипы (до 10 лучших по $/час).\n"
+    "🆕 хорошие трипы (до 10 лучших по $/час) — только после /alerts on;\n"
+    "🚫 отмены назначенных трипов в ASM (проверка раз в минуту).\n"
     "Первый скан после запуска только запоминает биржу, без уведомлений.\n\n"
     "<b>Хороший трип</b>\n"
     "до 3 mi — от $18 · 3–10 mi — от $20 · 10–20 mi — от $25 · 20+ mi — от $45.\n"
@@ -50,6 +51,9 @@ HELP = (
     "/triples [откуда] [куда] [время] — по 3 трипа на одну машину\n"
     "/multi [откуда] [куда] [время] — 3 и больше трипов по одному маршруту\n"
     "   группы не фильтруются по цене — главное, что по пути; каждый трип только в одной группе\n"
+    "/fix &lt;имя&gt; [время] — проверить назначенные водителю трипы (от трипа в пути) и предложить, "
+    "какие убрать и на какие трипы биржи заменить, напр. /fix Kozim 10-14\n"
+    "/alerts on|off — присылать ли новые хорошие трипы (по умолчанию выключено)\n"
     "/driver &lt;имя&gt; [время] — план трипов под водителя из ASM, напр. /driver Kozim 8-12: от его "
     "локации цепочка с упором на мульти/триплы/даблы; бот следит и шлёт замену, если трип ушёл или "
     "нашлось лучше\n"
@@ -72,6 +76,8 @@ COMMANDS = [
     BotCommand(command="multi", description="3+ трипа по одному маршруту"),
     BotCommand(command="driver", description="План под водителя: /driver Kozim 8-12"),
     BotCommand(command="drivers", description="За какими водителями слежу"),
+    BotCommand(command="fix", description="Что заменить в расписании: /fix Kozim 10-14"),
+    BotCommand(command="alerts", description="Уведомления о хороших трипах: on/off"),
     BotCommand(command="driver_off", description="Снять слежение за водителем"),
     BotCommand(command="time", description="Окно времени pickup: /time 8-12, /time off"),
     BotCommand(command="status", description="Состояние сканера"),
@@ -235,6 +241,20 @@ async def status(message: Message, scanner: Scanner, bot_state: BotState) -> Non
         f"Уведомления: {paused}\n"
         f"Окно времени: {bot_state.windows.get(message.chat.id) or 'весь день'}\n"
         f"Последняя ошибка: {bot_state.last_error or 'нет'}"
+    )
+
+
+@router.message(Command("alerts"))
+async def alerts(message: Message, command: CommandObject, bot_state: BotState) -> None:
+    arg = (command.args or "").strip().lower()
+    if arg in ("on", "вкл"):
+        bot_state.good_alerts.add(message.chat.id)
+    elif arg in ("off", "выкл"):
+        bot_state.good_alerts.discard(message.chat.id)
+    on = message.chat.id in bot_state.good_alerts
+    await message.answer(
+        f"🆕 Уведомления о новых хороших трипах: {'включены' if on else 'выключены'}.\n"
+        "Даблы, трипы от $50 и отмены в ASM приходят всегда (кроме /pause). /alerts on · /alerts off"
     )
 
 

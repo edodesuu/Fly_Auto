@@ -34,6 +34,7 @@ GET_DRIVERS = "MTF.PK_DRIVERS.GETDRIVERSLIST"
 GET_ROUTES = "MTF.PK_ROUTES.GETROUTESONDATE"
 ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS, GET_ROUTES})
 DONE_ROUTE_STATUS = "DO"  # высажен
+PICKED_UP_STATUS = "PU"  # пассажир в машине
 ACTIVE_STATUS = "A"
 
 
@@ -75,6 +76,12 @@ class Assignment:
     driver_id: str
     route_status: str  # DR, PU, DO, CN…
     active: bool  # не отменён и ещё не выполнен
+    canceled: bool = False
+    cost: float = 0.0  # Route Cost в ASM
+
+    @property
+    def picked_up(self) -> bool:
+        return self.route_status == PICKED_UP_STATUS
 
 
 def read_asm_config(path: Path = ASM_CONFIG) -> AsmConnection:
@@ -203,6 +210,8 @@ def parse_assignments(rows: list[dict[str, Any]]) -> list[Assignment]:
             route_status=str(r.get("ROUTE_ST") or ""),
             active=r.get("FLAG_CANCEL") != "Y" and r.get("FLAG_FINISH") != "Y"
             and r.get("ROUTE_ST") != DONE_ROUTE_STATUS,
+            canceled=r.get("FLAG_CANCEL") == "Y",
+            cost=_float(r.get("COST")) or 0.0,
         )
         for r in rows
         if r.get("DRIVER_ID") and r.get("TRIP_ID")

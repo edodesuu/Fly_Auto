@@ -1,9 +1,11 @@
 """Связка ASM (локации водителей) + биржа (трипы) + планировщик: план и его пересчёт."""
 
+from dataclasses import dataclass, replace
 from datetime import datetime
 from html import escape
 
 from bot.asm import Assignment, AsmClient, DriverLocation
+from bot.fixer import Stop, Swap, suggest_swaps
 from bot.formatting import trip_line
 from bot.models import Point, Trip
 from bot.planner import Plan, plan_route
@@ -64,6 +66,74 @@ async def plan_for(
     plan = plan_route(start, start_at, scanner.upcoming, window, reserved)
     plan.after = after
     return plan
+
+
+@dataclass
+class FixReport:
+    anchor: Trip | None  # трип в пути (PU)
+    schedule: list[Trip]  # остальные активные трипы водителя по времени
+    swaps: list[Swap]
+    unknown: list[str]  # назначенные трипы, которых нет в данных sentry
+
+
+async def build_fix(
+    driver: DriverLocation,
+    window: TimeWindow,
+    scanner: Scanner,
+    asm: AsmClient,
+    provider_id: int,
+    reserved: set[int],
+) -> FixReport:
+    """Расписание водителя от трипа в пути и замены из биржи для трипов в окне."""
+    now = now_ny()
+    mine = [a for a in await asm.assignments(now.date()) if a.driver_id == driver.driver_id and a.active]
+    own = {t.trip_id: t for t in await scanner.own_trips(provider_id)}
+    # Цена у трипов компании в sentry не приходит — берём Route Cost из ASM.
+    trips = {a.trip_id: replace(own[a.trip_id], pay=a.cost) for a in mine if a.trip_id in own}
+    unknown = [a.trip_id for a in mine if a.trip_id not in own]
+    picked = [trips[a.trip_id] for a in mine if a.picked_up and a.trip_id in trips]
+    anchor = max(picked, key=lambda t: t.pickup_at) if picked else None
+    rest = sorted(
+        (t for t in trips.values() if t is not anchor and (anchor is None or t.pickup_at >= anchor.pickup_at)),
+        key=lambda t: t.pickup_at,
+    )
+    if anchor is not None and anchor.dropoff is not None:
+        origin = Stop(anchor.dropoff, datetime.fromisoformat(anchor.dropoff_at or anchor.pickup_at))
+    elif driver.point is not None:
+        origin = Stop(driver.point, now)
+    else:
+        return FixReport(anchor, rest, [], unknown)
+    swaps = suggest_swaps(rest, origin, scanner.upcoming, window, reserved)
+    return FixReport(anchor, rest, swaps, unknown)
+
+
+def fix_text(driver: DriverLocation, window: TimeWindow, report: FixReport) -> str:
+    head = f"🛠 <b>Проверка расписания {escape(driver.name)}</b> ({escape(driver.vehicle)}) ⏰ {window}"
+    parts = [head]
+    if report.anchor is not None:
+        parts.append("🚕 Сейчас в пути: " + trip_line(report.anchor))
+    if not report.schedule:
+        parts.append("Дальше назначенных трипов нет — используй /driver для подбора.")
+        return "\n\n".join(parts)
+    lines = []
+    swapped = {s.old.id for s in report.swaps}
+    for t in report.schedule:
+        mark = "❌" if t.id in swapped else ("✅" if window.contains(t) else "⏸")
+        lines.append(f"{mark} {trip_line(t)}")
+    parts.append("<b>Расписание</b> (✅ оставить · ❌ заменить · ⏸ вне окна):\n" + "\n".join(lines))
+    if not report.swaps:
+        parts.append("Замен лучше нет — расписание оптимально относительно биржи.")
+    for i, s in enumerate(report.swaps, 1):
+        n = len(s.new.trips)
+        label = GROUP_LABEL.get(n, f"🔗 МУЛЬТИ ×{n} ")
+        new_lines = "\n".join("   " + trip_line(t) for t in s.new.trips)
+        parts.append(
+            f"<b>{i}. Убрать</b> {escape(s.old.trip_id)} (${s.old.pay:.2f})\n"
+            f"<b>Взять</b> {label}${s.new.pay:.2f} — выгода ~${s.gain:.2f} с учётом порожняка\n{new_lines}"
+        )
+    if report.unknown:
+        parts.append("Нет данных в sentry (не учтены): " + ", ".join(escape(x) for x in report.unknown))
+    return "\n\n".join(parts)
 
 
 def plan_text(driver: DriverLocation, window: TimeWindow, plan: Plan, title: str = "🚗 План") -> str:

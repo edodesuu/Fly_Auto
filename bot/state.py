@@ -24,6 +24,10 @@ class BotState:
     windows: dict[int, TimeWindow] = field(default_factory=dict)
     # Слежения /driver по ID водителя ASM.
     watches: dict[str, DriverWatch] = field(default_factory=dict)
+    # Чаты, которым слать новые «хорошие» трипы (по умолчанию выключено, /alerts on).
+    good_alerts: set[int] = field(default_factory=set)
+    # Статус отмены назначений ASM на прошлой проверке (trip_id → отменён); None — ещё не смотрели.
+    cancel_snapshot: dict[str, bool] | None = None
     last_error: str | None = None
 
     def reserved_trip_ids(self, except_driver: str | None = None) -> set[int]:
