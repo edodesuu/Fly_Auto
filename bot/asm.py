@@ -2,9 +2,12 @@
 
 ASM — настольная .NET-программа, которая ходит напрямую в Oracle разработчика
 (asm.transintel.com:1521). Хост, сервис и логин берём из её конфига, пароль — из .env.
+Таблиц логину не видно — только пакеты схемы MTF; данные читаем их функциями-геттерами,
+возвращающими курсор (так же делает сам ASM).
 
 Ограничения ради безопасности и малой нагрузки:
-- выполняются только SELECT (проверка в `_select`), сессия в режиме READ ONLY;
+- вызываются только функции из белого списка `ALLOWED_GETTERS`, сессия в режиме READ ONLY —
+  любая попытка записи внутри пакета упадёт с ORA-01456;
 - одно соединение, результаты кэшируются на `CACHE_SECONDS`.
 """
 
@@ -24,11 +27,25 @@ from bot.models import Point
 log = logging.getLogger(__name__)
 
 ASM_CONFIG = Path(r"C:\Access Service Manager\ASM.exe.Config")
+VENDOR_DIR = Path(__file__).resolve().parent.parent / "vendor"
 CACHE_SECONDS = 60
-# Запрос локаций водителей: заполняется после разведки схемы (scripts/asm_discover.py).
-# Должен вернуть колонки DRIVER_ID, DRIVER_NAME, VEHICLE, LAT, LON, UPDATED_AT.
-ASM_DRIVERS_SQL: str | None = None
-_SELECT_ONLY = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
+GET_CARS = "MTF.PK_CARS.GETCARSLIST"
+GET_DRIVERS = "MTF.PK_DRIVERS.GETDRIVERSLIST"
+ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS})
+ACTIVE_STATUS = "A"
+
+
+def _init_thick_mode() -> None:
+    """Сервер ASM требует шифрования Oracle NNE — оно есть только в thick-режиме с Instant Client.
+
+    Клиент лежит в vendor/instantclient_* (не в git); один раз на процесс.
+    """
+    if not oracledb.is_thin_mode():
+        return
+    found = sorted(VENDOR_DIR.glob("instantclient_*"))
+    if not found:
+        raise RuntimeError(f"Нет Oracle Instant Client в {VENDOR_DIR} (см. CLAUDE.md)")
+    oracledb.init_oracle_client(lib_dir=str(found[-1]))
 
 
 @dataclass(frozen=True)
@@ -64,10 +81,9 @@ def read_asm_config(path: Path = ASM_CONFIG) -> AsmConnection:
 class AsmClient:
     """Ленивое read-only соединение с базой ASM и кэш локаций водителей."""
 
-    def __init__(self, conn: AsmConnection, password: str, drivers_sql: str | None) -> None:
+    def __init__(self, conn: AsmConnection, password: str) -> None:
         self._conn_params = conn
         self._password = password
-        self._drivers_sql = drivers_sql
         self._connection: oracledb.Connection | None = None
         self._cache: list[DriverLocation] = []
         self._cache_at = 0.0
@@ -75,38 +91,42 @@ class AsmClient:
 
     def _connect(self) -> oracledb.Connection:
         if self._connection is None or not self._connection.is_healthy():
+            _init_thick_mode()
             p = self._conn_params
             self._connection = oracledb.connect(
                 user=p.user,
                 password=self._password,
                 dsn=oracledb.makedsn(p.host, p.port, service_name=p.service_name),
             )
-            with self._connection.cursor() as cur:
-                cur.execute("SET TRANSACTION READ ONLY")
             log.info("Подключился к базе ASM (read only)")
         return self._connection
 
-    def _select(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        if not _SELECT_ONLY.match(sql):
-            raise ValueError("В базу ASM разрешены только SELECT")
-        with self._connect().cursor() as cur:
-            cur.execute(sql, params or {})
-            names = [d[0] for d in cur.description or []]
-            return [dict(zip(names, row)) for row in cur.fetchall()]
+    def _call(self, getter: str, args: list[Any]) -> list[dict[str, Any]]:
+        if getter not in ALLOWED_GETTERS:
+            raise ValueError(f"{getter} не в белом списке геттеров ASM")
+        conn = self._connect()
+        with conn.cursor() as cur:
+            # Каждый вызов — в своей read-only транзакции; rollback ниже её закрывает.
+            cur.execute("SET TRANSACTION READ ONLY")
+            try:
+                ref = cur.callfunc(getter, oracledb.DB_TYPE_CURSOR, args)
+                names = [d[0] for d in ref.description or []]
+                return [dict(zip(names, row)) for row in ref.fetchall()]
+            finally:
+                conn.rollback()
 
-    async def select(self, sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-        """SELECT в отдельном потоке, чтобы не блокировать бота."""
+    async def call(self, getter: str, args: list[Any]) -> list[dict[str, Any]]:
+        """Вызов геттера в отдельном потоке, чтобы не блокировать бота."""
         async with self._lock:
-            return await asyncio.to_thread(self._select, sql, params)
+            return await asyncio.to_thread(self._call, getter, args)
 
     async def drivers(self) -> list[DriverLocation]:
-        """Водители с последней известной локацией; не чаще раза в CACHE_SECONDS."""
-        if not self._drivers_sql:
-            raise RuntimeError("Запрос локаций водителей ещё не настроен (ASM_DRIVERS_SQL)")
+        """Активные водители с последней локацией их машины; не чаще раза в CACHE_SECONDS."""
         if time.monotonic() - self._cache_at < CACHE_SECONDS:
             return self._cache
-        rows = await self.select(self._drivers_sql)
-        self._cache = [_driver(r) for r in rows]
+        cars = await self.call(GET_CARS, [None])
+        drivers = await self.call(GET_DRIVERS, [None, None])
+        self._cache = join_drivers(drivers, cars)
         self._cache_at = time.monotonic()
         return self._cache
 
@@ -115,17 +135,30 @@ class AsmClient:
             self._connection.close()
 
 
-def _driver(row: dict[str, Any]) -> DriverLocation:
-    """Строка запроса с колонками DRIVER_ID, DRIVER_NAME, VEHICLE, LAT, LON, UPDATED_AT."""
-    lat, lon = row.get("LAT"), row.get("LON")
-    point = Point(float(lat), float(lon)) if lat and lon else None
-    return DriverLocation(
-        driver_id=str(row.get("DRIVER_ID", "")),
-        name=str(row.get("DRIVER_NAME") or ""),
-        vehicle=str(row.get("VEHICLE") or ""),
-        point=point,
-        updated_at=row.get("UPDATED_AT"),
-    )
+def _float(v: Any) -> float | None:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def join_drivers(drivers: list[dict[str, Any]], cars: list[dict[str, Any]]) -> list[DriverLocation]:
+    """Соединяет водителей (GETDRIVERSLIST) с машинами (GETCARSLIST) по CAR_ID."""
+    by_car = {c["CAR_ID"]: c for c in cars}
+    result = []
+    for d in drivers:
+        if d.get("STATUS") != ACTIVE_STATUS:
+            continue
+        car = by_car.get(d.get("CAR_ID"), {})
+        lat, lon = _float(car.get("LAST_KNOWN_LAT")), _float(car.get("LAST_KNOWN_LON"))
+        result.append(DriverLocation(
+            driver_id=str(d["DRIVER_ID"]),
+            name=f"{d.get('LAST_NAME') or ''}, {d.get('FIRST_NAME') or ''}".strip(", "),
+            vehicle=str(car.get("INV_NR") or d.get("INV_NR") or ""),
+            point=Point(lat, lon) if lat is not None and lon is not None else None,
+            updated_at=car.get("LAST_KNOWN_LAT_LON_UPD_DT"),
+        ))
+    return result
 
 
 def find_driver(drivers: list[DriverLocation], query: str) -> list[DriverLocation]:

@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardMarkup
 
 from bot.access import AllowListMiddleware
-from bot.asm import ASM_DRIVERS_SQL, AsmClient, read_asm_config
+from bot.asm import AsmClient, read_asm_config
 from bot.dispatch import plan_for
 from bot.driver_handlers import router as driver_router, send_plan
 from bot.planner import is_better
@@ -114,7 +114,7 @@ async def main() -> None:
     client = SentryClient(settings.sentry_login, settings.sentry_password, settings.sentry_auth)
     scanner = Scanner(client)
     state = BotState()
-    asm = AsmClient(read_asm_config(), settings.asm_db_password, ASM_DRIVERS_SQL) if settings.asm_db_password else None
+    asm = AsmClient(read_asm_config(), settings.asm_db_password) if settings.asm_db_password else None
     if asm is None:
         log.warning("ASM_DB_PASSWORD не задан: /driver отключён")
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))

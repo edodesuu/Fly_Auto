@@ -50,3 +50,20 @@ def test_find_driver_by_first_or_last_name() -> None:
           DriverLocation("2", "AKHMEDOV, AKHMADJAN", "LF-0063", None, None)]
     assert [d.driver_id for d in find_driver(ds, "uzair")] == ["1"]
     assert [d.driver_id for d in find_driver(ds, "akh")] == ["2"]
+
+
+def test_join_drivers_by_car_and_skip_inactive() -> None:
+    from bot.asm import join_drivers
+    drivers = [
+        {"DRIVER_ID": 7, "CAR_ID": 1, "LAST_NAME": "ADIL", "FIRST_NAME": "UZAIR", "STATUS": "A"},
+        {"DRIVER_ID": 8, "CAR_ID": 2, "LAST_NAME": "OLD", "FIRST_NAME": "ONE", "STATUS": "NA"},
+        {"DRIVER_ID": 9, "CAR_ID": 3, "LAST_NAME": "NO", "FIRST_NAME": "GPS", "STATUS": "A"},
+    ]
+    cars = [
+        {"CAR_ID": 1, "INV_NR": "LF-0050", "LAST_KNOWN_LAT": "40.65", "LAST_KNOWN_LON": "-73.95",
+         "LAST_KNOWN_LAT_LON_UPD_DT": datetime(2026, 11, 30, 10, 0)},
+        {"CAR_ID": 3, "INV_NR": "LF-0063", "LAST_KNOWN_LAT": None, "LAST_KNOWN_LON": None},
+    ]
+    got = join_drivers(drivers, cars)
+    assert [(d.driver_id, d.name, d.vehicle) for d in got] == [("7", "ADIL, UZAIR", "LF-0050"), ("9", "NO, GPS", "LF-0063")]
+    assert got[0].point == Point(40.65, -73.95) and got[1].point is None
