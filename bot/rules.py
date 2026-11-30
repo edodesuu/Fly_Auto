@@ -2,14 +2,17 @@
 
 - до 3 миль — от $18;
 - 3–10 миль — от $20;
-- 10–20 миль — от $25 и по времени PU→DO не больше 30 минут;
+- 10–20 миль — от $25;
 - 20+ миль — от $45.
+Трипы до 20 миль — не дольше 30 минут PU→DO (для 10+ миль время обязано быть известно).
 """
 
 from bot.models import Trip
 
 BIG_PAY = 50.0
-MAX_MINUTES_FOR_LONG = 30
+MAX_MINUTES = 30
+NO_TIME_LIMIT_FROM_MILES = 20
+TIME_REQUIRED_FROM_MILES = 10
 
 
 def min_pay(mileage: float) -> float:
@@ -26,10 +29,12 @@ def min_pay(mileage: float) -> float:
 def is_good(t: Trip) -> bool:
     if t.pay < min_pay(t.mileage):
         return False
-    if 10 <= t.mileage < 20:
-        minutes = t.duration_minutes
-        return minutes is not None and minutes <= MAX_MINUTES_FOR_LONG
-    return True
+    if t.mileage >= NO_TIME_LIMIT_FROM_MILES:
+        return True
+    minutes = t.duration_minutes
+    if minutes is None:
+        return t.mileage < TIME_REQUIRED_FROM_MILES
+    return minutes <= MAX_MINUTES
 
 
 def is_big(t: Trip) -> bool:
