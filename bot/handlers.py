@@ -50,7 +50,7 @@ HELP = (
     "   /time 07:30-10:15 · /time 22-02 (через полночь) · /time off — снять · /time — текущее\n"
     "/status — последний скан, число трипов, окно, ошибки\n"
     "/pause · /resume — выключить/включить уведомления\n"
-    "/clear — удалить сообщения чата (Telegram даёт удалять только моложе 48 ч)\n"
+    "/clear — удалить все сообщения чата, кроме самой команды (Telegram даёт удалять только моложе 48 ч)\n"
     "/help — это описание\n\n"
     "Время в окне, указанное в команде, важнее окна из /time. Окно и пауза сбрасываются при "
     "перезапуске бота."
@@ -80,12 +80,12 @@ DELETE_BATCH = 100  # лимит deleteMessages
 
 @router.message(Command("clear"))
 async def clear(message: Message, bot: Bot) -> None:
-    """Удаляет последние сообщения чата.
+    """Удаляет сообщения чата, кроме самой команды /clear — пустой чат Telegram скрывает.
 
     Списка сообщений Bot API не даёт, но ID в личном чате идут подряд, поэтому удаляем диапазон
     до текущего ID. Telegram разрешает удалять только сообщения моложе 48 часов; ненайденные пропускает.
     """
-    last = message.message_id
+    last = message.message_id - 1
     for top in range(last, max(last - CLEAR_DEPTH, 0), -DELETE_BATCH):
         ids = list(range(top, max(top - DELETE_BATCH, 0), -1))
         try:
