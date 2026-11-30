@@ -27,7 +27,7 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 - `rules.py` — правила «хорошего» трипа (мин. цена по милям, 10–20 mi не дольше 30 мин PU→DO), `/big` от $50, ранжирование по $/час.
 - `timefilter.py` — окно времени pickup (`/time 8-12` на чат в `BotState.windows`, или в аргументах команды); применяется к уведомлениям и всем командам. Все списки выводятся по времени pickup (`by_time`).
 - `counties.py` — сокращения районов (bk, qn, mn, bx, si) для `/top bk qn`.
-- `handlers.py` — команды `/top`, `/big`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., state=...)`).
+- `handlers.py` — команды `/help`, `/top`, `/big`, `/time`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., bot_state=...)`; имя `state` занято FSMContext aiogram).
 - `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
 
 Состояние (виденные трипы, паузы) только в памяти: после перезапуска первый скан снова «тихий».

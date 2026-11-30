@@ -12,7 +12,7 @@ from aiogram.types import InlineKeyboardMarkup
 from bot.access import AllowListMiddleware
 from bot.config import Settings, load_settings
 from bot.formatting import chunk_lines, double_keyboard, double_text, trip_line
-from bot.handlers import router
+from bot.handlers import COMMANDS, router
 from bot.rules import BIG_PAY, is_big, is_good, rank_key
 from bot.scanner import Scanner, ScanResult, doubles_in_window
 from bot.sentry import SentryClient, SessionTakenError
@@ -86,9 +86,10 @@ async def main() -> None:
     scanner = Scanner(client)
     state = BotState()
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(scanner=scanner, state=state)
+    dp = Dispatcher(scanner=scanner, bot_state=state)
     dp.message.outer_middleware(AllowListMiddleware(settings.allowed_user_ids))
     dp.include_router(router)
+    await bot.set_my_commands(COMMANDS)
     loop_task = asyncio.create_task(scan_loop(bot, settings, scanner, state))
     try:
         await dp.start_polling(bot)
