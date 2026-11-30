@@ -4,60 +4,61 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Что это
 
-Автоматизация диспетчерской NEMT (медицинские перевозки, Нью-Йорк). Монитор опрашивает биржу свободных трипов
-nemt.sentryms.com, ищет дабл трипы и выгодные по $/миле. Официального API у sentry нет — используется
-недокументированный REST, найденный в HAR-файлах DevTools. ACM (Access Service Manager, локальное приложение
-с расписанием и локациями водителей) закрыт, интеграции с ним пока нет.
+Автоматизация диспетчерской NEMT (медицинские перевозки, Нью-Йорк, компания Lets Fly). Telegram-бот:
+- опрашивает биржу свободных трипов nemt.sentryms.com (официального API нет — недокументированный REST из HAR);
+- ищет даблы/триплы/мульти и выгодные трипы;
+- читает водителей, их локации и назначения из ASM (Access Service Manager) и строит/чинит им расписание (`/driver`, `/fix`).
+
+Брать трипы бот не умеет — запрос Take Trip не найден (нужен HAR с нажатием кнопки).
 
 ## Команды
 
-Основное — Telegram-бот на Python 3.14 + aiogram 3 в `bot/`. Окружение: `.venv` (`python -m venv .venv`, `pip install -r requirements.txt`; `tzdata` нужен на Windows для `ZoneInfo`).
+Python 3.14 + aiogram 3, окружение `.venv` (`python -m venv .venv`, `pip install -r requirements.txt`; `tzdata` нужен на Windows для `ZoneInfo`).
 
-- `.venv/Scripts/python -m bot` — запуск бота (polling + фоновый скан биржи каждые `POLL_SECONDS`)
-- `.venv/Scripts/python -m pytest` — тесты; один тест: `-k <имя>`
+- `.venv/Scripts/python -m bot` — запуск бота (polling + фоновый скан каждые `POLL_SECONDS`)
+- `.venv/Scripts/python -m pytest` — тесты; один: `-k <имя>`
+- `.venv/Scripts/python -m pyflakes bot tests` — линт
 
-Старый консольный монитор на TypeScript (`src/`, `npm run monitor`) — предшественник бота, логика та же.
+`src/`, `test/`, `package.json` — старый консольный монитор на TypeScript, предшественник бота; не развивается.
 
-## Архитектура бота
+## Архитектура
 
-- `sentry.py` — `SentryClient`: вход и перелогин при истёкшей сессии (`_is_session_lost`: 401/403/419/440, «expired», HTML вместо JSON), загрузка биржи → `models.parse_trip`.
-- `scanner.py` — `Scanner` держит предстоящие трипы и множество виденных ID; `scan()` возвращает новые трипы и даблы, где участвует новый трип.
-- `scoring.py` — `find_groups(min,max)`: для каждого трипа-якоря жадно добирает попутные (`GroupRules`: pickup-ы ≤1.5 mi и 30 мин, drop-off-ы ≤3 mi, ≤4 пассажира), затем непересекающиеся группы — крупнее и дороже первыми. Даблы/триплы/мульти — это `find_groups` с разными размерами; фильтр районов и окна применяется к трипам до поиска (`Scanner.groups`).
-- `__main__.py` — `scan_loop` рассылает уведомления всем из `ALLOWED_USER_IDS`, кто не на `/pause`; первый скан только запоминает трипы, без спама.
-- `rules.py` — правила «хорошего» трипа (мин. цена по милям; до 20 mi не дольше 30 мин PU→DO), `/big` от $50, ранжирование по $/час.
-- `timefilter.py` — окно времени pickup (`/time 8-12` на чат в `BotState.windows`, или в аргументах команды); применяется к уведомлениям и всем командам. Все списки выводятся по времени pickup (`by_time`).
-- `counties.py` — сокращения районов (bk, qn, mn, bx, si) для `/top bk qn`.
-- `handlers.py` — команды `/help`, `/top`, `/big`, `/time`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., bot_state=...)`; имя `state` занято FSMContext aiogram).
+Данные: **биржа sentry** (свободные трипы) + **трипы компании в sentry** (плановые PU/DO и координаты взятых) + **ASM** (водители, GPS машин, назначения, статусы, цены `COST`). Связь sentry↔ASM — по `trip_id` вида `STY-9315789-B`.
+
+- `sentry.py` — `SentryClient`: вход, перелогин при истёкшей сессии (`_is_session_lost`), `fetch_marketplace`, `fetch_own_trips` → `models.parse_trip`.
+- `scanner.py` — `Scanner`: предстоящие трипы биржи, виденные ID, кэш трипов компании; `groups()` фильтрует районы/окно **до** поиска групп.
+- `scoring.py` — `find_groups(min,max)`: жадно от трипа-якоря добирает попутные по `GroupRules` (pickup-ы ≤1.5 mi и 30 мин, drop-off-ы ≤3 mi, ≤4 пассажира), затем непересекающиеся группы — крупнее/дороже первыми. Даблы/триплы/мульти — один алгоритм с разными размерами.
+- `rules.py` — «хороший» трип (мин. цена по милям; до 20 mi не дольше 30 мин PU→DO), `/big` от $50, ранжирование по $/час.
+- `planner.py` — `/driver`: жадная цепочка блоков (группы + одиночные) от стартовой точки в окне; время в пути — по прямой ×1.3 при 15 mph (`drive_minutes`).
+- `fixer.py` — `/fix`: для каждого назначенного трипа после якоря (статус `PU`) ищет блок биржи, влезающий в тот же слот; замена при выигрыше ≥ max($5, 10%).
+- `dispatch.py` — склейка ASM + sentry + planner/fixer: `route_start` (план от DO последнего активного назначенного трипа, иначе от GPS), `build_fix`, тексты.
+- `notifier.py` — фон каждого скана: уведомления биржи (хорошие трипы — только чатам из `/alerts on`), `replan_watches` (замена плана при уходе трипа или выигрыше ≥10%), `watch_cancellations` (новые отмены в ASM). Первая проверка после старта всегда «тихая».
+- `handlers.py`, `driver_handlers.py` — команды; `__main__.py` — сборка и `scan_loop`.
+- DI через `Dispatcher(scanner=..., bot_state=..., asm=..., provider_id=...)`. Имя параметра `state` нельзя — занято FSMContext aiogram (есть тест).
 - `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
+- `BotState` (паузы, окна `/time`, слежения `/driver`, `/alerts`, снимок отмен) только в памяти.
 
-Состояние (виденные трипы, паузы) только в памяти: после перезапуска первый скан снова «тихий».
+## API sentry
 
-## API sentry (из HAR)
+- **Одна сессия на аккаунт**: новый вход тем же логином сразу убивает прежний токен. Бот и браузер диспетчера под одним логином выбивают друг друга (`RELOGIN_COOLDOWN_SECONDS` гасит перезаходы по кругу). **Любой живой вход при отладке выбивает запущенного бота** — не логиниться в sentry без нужды.
+- Вход: `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, дальше `Authorization: Basic <токен>` + `X-Requested-With: XMLHttpRequest`. Captcha/MFA не поддержаны.
+- Биржа: `GET /rest/marketplace/trips.json` (`date_min`, `date_max`, `leg.mileage_min`, `leg.pick_up.location.county.name=*Kings*`…). Цена — `prices.delivery_cost`. ~700 трипов отдаются ~27 с, поэтому `page_size=1000` одним запросом.
+- Трипы компании: `GET /rest/view/transportation_provider_trips_data_active.json?transportation_provider.id=<SENTRY_PROVIDER_ID>` — цен там нет.
+- `sort` без `+`: закодированный `%2B` → 400.
+- Время — нью-йоркское строкой `YYYY-MM-DD HH:MM:SS`; сравнивается строкой с «сейчас» в `America/New_York`.
 
-- **Одна сессия на аккаунт**: новый вход тем же логином сразу делает прежний токен недействительным (проверено). Бот и браузер диспетчера под одним логином выбивают друг друга; `RELOGIN_COOLDOWN_SECONDS` не даёт боту перезаходить по кругу. Нужен отдельный логин для бота. Любой живой вход при отладке выбивает запущенного бота.
+## ASM
 
-- Авторизация: заголовок `Authorization: Basic <SENTRY_AUTH>` + `X-Requested-With: XMLHttpRequest`. Значение берётся из DevTools, хранится в `.env` (см. `.env.example`).
-- Биржа: `GET /rest/marketplace/trips.json` — фильтры `date_min`, `date_max`, `leg.mileage_min`, `leg.pick_up.location.county.name=*Kings*`, `page`, `page_size`. Цена в `prices.delivery_cost`, координаты в `leg.pick_up/drop_off.location.coordinates`.
-- `sort` передавать без знака `+`: `URLSearchParams` кодирует его в `%2B`, сервер отвечает 400.
-- Ответ на ~700 трипов идёт ~27 с, поэтому `page_size=1000` одним запросом вместо пагинации.
-- Трипы своей компании: `GET /rest/view/transportation_provider_trips_data_active.json?transportation_provider.id=1150`.
-- Маршрут трипа: `GET /rest/trips/{id}/route.json?encode_polyline=true` (пробег, `duration` в секундах).
-- Время в ответах — нью-йоркское, строкой `YYYY-MM-DD HH:MM:SS`; сравнивается строкой с «сейчас» в `America/New_York`.
-- Вход (из JS сайта): `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, он и идёт в `Basic`. Реализовано в `sentry-auth.ts`; при 401 монитор перелогинивается. Возможны captcha (`captcha_required`) и MFA (409 `MultiFactorAuthRequired`) — не поддержаны.
-- Запрос Take Trip ещё не найден — нужен HAR с нажатием кнопки.
+.NET-программа в `C:\Access Service Manager`, ходит напрямую в Oracle разработчика (`asm.transintel.com:1521`, схема `MTF`); хост/сервис/логин — из `ASM.exe.Config`, пароль — `ASM_DB_PASSWORD`.
 
-## ASM (локации водителей)
-
-ASM — .NET-программа в `C:\Access Service Manager`, ходит напрямую в Oracle разработчика (`asm.transintel.com:1521`, схема `MTF`); хост/сервис/логин — из `ASM.exe.Config`, пароль — `ASM_DB_PASSWORD`. Сервер требует Oracle NNE → нужен thick-режим: Oracle Instant Client Basic Light распакован в `vendor/instantclient_*` (не в git; ставить с oracle.com). Логину видны только пакеты схемы `MTF`, таблиц нет — данные читаются функциями-геттерами с REF CURSOR: `PK_DRIVERS.GETDRIVERSLIST(NULL,NULL)` + `PK_CARS.GETCARSLIST(NULL)`, связь по `CAR_ID`, локация — `LAST_KNOWN_LAT/LON`, `LAST_KNOWN_LAT_LON_UPD_DT`. Договорённость с владельцем: **только чтение и без нагрузки** — `bot/asm.py` вызывает лишь геттеры из `ALLOWED_GETTERS` внутри `SET TRANSACTION READ ONLY` + rollback, одно соединение, кэш 60 с.
-
-Назначения водителей — `PK_ROUTES.GETROUTESONDATE(дата, NULL, COMPANY_ID)` (**компанию передавать обязательно**: без неё ~11 тыс. строк всех компаний); там TRIP_ID, DRIVER_ID, ROUTE_ST (DO — высажен), FLAG_CANCEL, но плановых PU/DO и координат нет — они берутся из sentry `transportation_provider_trips_data_active.json` (`SentryClient.fetch_own_trips`) по TRIP_ID. План стартует от DO последнего активного назначенного трипа (`dispatch.route_start`), иначе от локации машины.
-
-`planner.py` — жадная цепочка блоков (группы из `find_groups` + одиночные) от локации водителя в окне времени; время в пути по прямой ×1.3 при 15 mph. `dispatch.py`/`driver_handlers.py` — `/driver`, слежения в `BotState.watches`, пересчёт каждый скан в `replan_watches` (замена при уходе трипа или выигрыше ≥10%); трипы одного плана не предлагаются другим водителям.
-
-`fixer.py` + `dispatch.build_fix` — `/fix`: расписание водителя (активные назначения ASM ∩ трипы компании sentry, цена — `COST` из ASM, т.к. у трипов компании в sentry цены нет), якорь — трип в статусе `PU`; для каждого следующего трипа в окне ищется блок биржи, влезающий в тот же слот (успевает от конца предыдущего и к pickup следующего), замена при выигрыше ≥ max($5, 10%).
-
-`notifier.py` — фоновые задачи скана: уведомления биржи (хорошие трипы — только чатам из `/alerts on`), `replan_watches`, `watch_cancellations` (новые `FLAG_CANCEL=Y` в назначениях ASM; первая проверка тихая).
+- Сервер требует Oracle NNE → thick-режим: Oracle Instant Client Basic Light в `vendor/instantclient_*` (не в git, качать с oracle.com).
+- Таблиц логину не видно — только пакеты `MTF`; данные — функции-геттеры с REF CURSOR:
+  - `PK_DRIVERS.GETDRIVERSLIST(NULL,NULL)` + `PK_CARS.GETCARSLIST(NULL)` по `CAR_ID`; GPS — `LAST_KNOWN_LAT/LON`, `LAST_KNOWN_LAT_LON_UPD_DT`;
+  - `PK_ROUTES.GETROUTESONDATE(дата, NULL, COMPANY_ID)` — назначения (TRIP_ID, DRIVER_ID, ROUTE_ST: `PU` в пути, `DO` высажен; FLAG_CANCEL, COST). **COMPANY_ID обязателен**: без него ~11 тыс. строк всех компаний. Плановых PU/DO и координат нет — берутся из трипов компании в sentry.
+- Договорённость с владельцем: **только чтение и без нагрузки**. `bot/asm.py` вызывает лишь геттеры из `ALLOWED_GETTERS`, каждый в `SET TRANSACTION READ ONLY` + rollback, одно соединение, кэш 60 с. Новый геттер — добавлять в белый список осознанно.
 
 ## Данные
 
-`*.har` и `.env` в `.gitignore`: HAR содержат авторизацию и персональные данные пациентов (HIPAA) — не коммитить и не выводить их содержимое целиком. `context/` — скриншоты ACM.
+- `.env`, `*.har`, `data/`, `vendor/` — в `.gitignore`. HAR содержат авторизацию и данные пациентов (HIPAA) — не коммитить и не выводить целиком.
+- `data/company_archive/company_archive_all.csv` — архив 213 тыс. трипов компании 2023-06…2026-06 (водитель, PU/DO, районы, мили, цена, статус). Предварительно: медиана 6.5–6.9 мин/миля в 7–10 утра против ~5.2 в `drive_minutes`; ~33% трипов отменяются. Остальное в `data/` — артефакты чужой прежней системы рекомендаций (ML, калибровка трафика), достоверность не проверена.
+- `context/` — скриншоты sentry и ASM.
