@@ -45,6 +45,11 @@ export async function fetchMarketplace(
         'Accept': 'application/json',
       },
     });
+    if (res.status === 401) {
+      throw new Error(
+        'sentry: 401 — токен сессии устарел. Скопируй новый Authorization из DevTools в SENTRY_AUTH (.env)',
+      );
+    }
     if (!res.ok) {
       throw new Error(`sentry ответил ${res.status} ${res.statusText}`);
     }
