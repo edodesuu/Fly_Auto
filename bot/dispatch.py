@@ -9,6 +9,7 @@ from bot.fixer import Stop, Swap, suggest_swaps
 from bot.formatting import trip_line
 from bot.models import Point, Trip
 from bot.planner import Plan, plan_route
+from bot.rules import DAY_TARGET
 from bot.scanner import NY, Scanner
 from bot.scoring import maps_link
 from bot.timefilter import TimeWindow
@@ -149,7 +150,11 @@ def plan_text(driver: DriverLocation, window: TimeWindow, plan: Plan, title: str
         return f"{head}\n\nУ водителя нет локации в ASM и назначенных трипов — не от чего строить маршрут."
     if not plan.legs:
         return f"{head}\n\nПодходящих трипов на бирже сейчас нет. Слежу и пришлю, когда появятся."
-    parts = [head, f"Итого <b>${plan.pay:.2f}</b>, трипов: {len(plan.trip_ids)}"]
+    parts = [head, (
+        f"Итого <b>${plan.pay:.2f}</b>, трипов: {len(plan.trip_ids)} · "
+        f"занят ~{plan.busy_minutes / 60:.1f} ч · <b>${plan.per_hour:.0f}/ч</b> "
+        f"(смена 10 ч в таком темпе ≈ ${plan.per_hour * 10:.0f}, цель ${DAY_TARGET:.0f}+)"
+    )]
     for i, leg in enumerate(plan.legs, 1):
         n = len(leg.block.trips)
         label = GROUP_LABEL.get(n, f"🔗 МУЛЬТИ ×{n} ")

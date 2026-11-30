@@ -1,36 +1,60 @@
+from collections.abc import Iterator
+
 import pytest
 
+from bot import travel
+
 from bot.counties import ANY, parse_route
-from bot.models import Point, Trip
-from bot.rules import is_big, is_good, min_pay, rank_key
+from bot.models import Point, Trip, TripGroup
+from bot.rules import group_per_hour, is_big, is_good, is_good_group, min_pay, per_hour, rank_key
 from bot.sentry import _is_session_lost
 from bot.timefilter import TimeWindow, by_time, parse_window, split_window
 
 P = Point(40.7, -73.9)
 
 
-def trip(miles: float, pay: float, minutes: int | None = 20) -> Trip:
-    drop = None if minutes is None else f"2026-11-30 08:{minutes:02d}:00"
-    return Trip(1, "T-1", "2026-11-30 08:00:00", "Kings", "Queens", "", "", P, P, miles, pay, 1, "LIV", drop)
+# Линейная модель для проверки правил: 4 мин на милю в любой час, ожидание на pickup 4 мин.
+# Занятость одиночным трипом = 4 + 4 * мили + 2 (высадка).
+LINEAR = {
+    "road_centers": [1, 5, 10, 20], "straight_centers": [1, 5, 10, 20],
+    "road": {str(h): [4, 20, 40, 80] for h in range(24)},
+    "straight": {str(h): [4, 20, 40, 80] for h in range(24)},
+    "county_factor": {"Kings|Kings": 1.5}, "pickup_wait_minutes": 4,
+}
 
 
-@pytest.mark.parametrize(("miles", "pay", "minutes", "good"), [
-    (2, 18, 10, True),
-    (2, 17.5, 10, False),
-    (5, 20, 15, True),
-    (5, 19, 15, False),
-    (9.7, 32.34, 38, False),  # STY-9318987-A: 38 мин для 10 миль — долго
-    (2, 20, 31, False),
-    (5, 25, None, True),      # без DO короткий трип не отсеиваем
-    (12, 28, 25, True),
-    (12, 28, 45, False),     # 10+ миль дольше 30 минут — плохо
-    (12, 24, 20, False),
-    (12, 30, None, False),   # без DO время не проверить
-    (22, 45, 50, True),
-    (22, 40, 50, False),
+@pytest.fixture(autouse=True)
+def linear_model() -> Iterator[None]:
+    travel.set_model(LINEAR)
+    yield
+    travel.set_model(None)
+
+
+def trip(miles: float, pay: float, county: str = "Queens", at: str = "08:00", pick: Point = P) -> Trip:
+    return Trip(1, "T-1", f"2026-11-30 {at}:00", county, county, "", "", pick, P, miles, pay, 1, "LIV")
+
+
+@pytest.mark.parametrize(("miles", "pay", "good"), [
+    (7, 25, False),   # 34 мин → $44/ч: «хороший» по старому /top, но невыгодный
+    (7, 30, True),    # $53/ч
+    (3, 20, True),    # 18 мин → $67/ч
+    (2, 17, False),   # $70/ч, но дешевле минимума $18 — съест порожняк
+    (22, 45, False),  # 94 мин → $29/ч
+    (22, 80, True),   # $51/ч
 ])
-def test_is_good(miles: float, pay: float, minutes: int | None, good: bool) -> None:
-    assert is_good(trip(miles, pay, minutes)) is good
+def test_is_good_by_real_hourly(miles: float, pay: float, good: bool) -> None:
+    assert is_good(trip(miles, pay)) is good
+
+
+def test_county_factor_slows_brooklyn() -> None:
+    assert travel.ride_minutes(trip(5, 20, "Kings")) == 30
+    assert per_hour(trip(5, 30, "Kings")) < per_hour(trip(5, 30, "Queens"))
+
+
+def test_interpolation_and_extrapolation() -> None:
+    assert travel.ride_minutes_by_road(7.5, 9) == 30
+    assert travel.ride_minutes_by_road(40, 9) == 160
+    assert travel.ride_minutes_by_road(0.5, 9) == 2
 
 
 def test_min_pay_thresholds() -> None:
@@ -39,14 +63,24 @@ def test_min_pay_thresholds() -> None:
 
 def test_big_and_rank_by_hour() -> None:
     assert is_big(trip(15, 50)) and not is_big(trip(15, 49.99))
-    fast = trip(5, 20, 10)   # $120/ч
-    slow = trip(5, 30, 40)   # $45/ч
-    assert rank_key(fast) > rank_key(slow)
+    assert rank_key(trip(3, 20)) > rank_key(trip(7, 25))
 
 
-def test_duration_from_pu_do() -> None:
-    assert trip(5, 20, 25).duration_minutes == 25
-    assert trip(5, 20, None).duration_minutes is None
+def test_double_hourly_counts_whole_block() -> None:
+    mile = 1 / 52.4  # градус долготы на этой широте ≈ 52.4 мили
+    near, drop = Point(40.7, -73.9 + mile), Point(40.7, -73.9 + 5 * mile)
+
+    def leg(i: int, at: str, pick: Point, pay: float) -> Trip:
+        return Trip(i, f"T-{i}", f"2026-11-30 {at}:00", "Queens", "Queens", "", "", pick, drop, 5, pay, 1, "LIV")
+
+    pair = (leg(1, "08:00", P, 40), leg(2, "08:10", near, 40))
+    # ожидание 4; ко второму pickup успеваем к 8:10, ещё 4 ожидания = 14;
+    # 4 мили до общего DO = 16 и две высадки по 2 → 34 минуты на весь блок.
+    assert abs(travel.block_minutes(pair) - 34) < 0.5
+    g = TripGroup(pair, 1, 10, 0)
+    assert round(group_per_hour(g)) == 141 and is_good_group(g)
+    cheap = TripGroup((leg(1, "08:00", P, 15), leg(2, "08:10", near, 20)), 1, 10, 0)
+    assert not is_good_group(cheap)  # $35 за 34 минуты ≈ $62/ч — меньше $70
 
 
 @pytest.mark.parametrize(("args", "expected"), [

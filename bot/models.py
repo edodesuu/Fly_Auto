@@ -34,17 +34,12 @@ class Trip:
 
     @property
     def duration_minutes(self) -> float | None:
-        """Плановое время в пути PU→DO; None, если DO не задан или раньше PU."""
+        """Плановое (брокерское) время PU→DO, реальное — bot.travel; None, если DO не задан или раньше PU."""
         if not self.dropoff_at:
             return None
         delta = datetime.fromisoformat(self.dropoff_at) - datetime.fromisoformat(self.pickup_at)
         minutes = delta.total_seconds() / 60
         return minutes if minutes > 0 else None
-
-    @property
-    def pay_per_hour(self) -> float | None:
-        minutes = self.duration_minutes
-        return self.pay / minutes * 60 if minutes else None
 
 
 @dataclass(frozen=True)

@@ -2,8 +2,8 @@
 
 Блок — одиночный трип или группа (дабл/трипл/мульти). Цепочка строится жадно:
 из текущей точки и времени берём блок, до которого водитель успевает доехать, с лучшей
-оценкой «доллары за минуту занятости» (порожний пробег + сам блок), с бонусом за группы.
-Расстояния по прямой с поправкой на город — без платных API пробок.
+оценкой «доллары за минуту занятости» (порожний пробег + ожидание + сам блок).
+Время перегонов и блоков — по модели фактических поездок из архива (bot.travel).
 """
 
 from dataclasses import dataclass, field
@@ -12,18 +12,11 @@ from datetime import datetime, timedelta
 from bot.models import Point, Trip, TripGroup
 from bot.scoring import find_groups, haversine_miles
 from bot.timefilter import TimeWindow
+from bot.travel import block_minutes, drive_minutes
 
-ROAD_FACTOR = 1.3  # дорога длиннее прямой
-CITY_MPH = 15  # средняя скорость по Нью-Йорку
-MINUTES_PER_MILE_FALLBACK = 4  # если у трипа нет DO-времени
 LATE_SLACK_MINUTES = 10  # насколько можно опоздать к pickup
 MAX_WAIT_MINUTES = 90  # дольше ждать следующий трип не имеет смысла
-GROUP_BONUS = {1: 1.0, 2: 1.25, 3: 1.4}  # 4+ — как 3
 MIN_IMPROVEMENT = 1.10  # новый план должен быть лучше на 10%, чтобы предлагать замену
-
-
-def drive_minutes(a: Point, b: Point) -> float:
-    return haversine_miles(a, b) * ROAD_FACTOR / CITY_MPH * 60
 
 
 def _dt(s: str) -> datetime:
@@ -35,24 +28,36 @@ class Block:
     trips: tuple[Trip, ...]
     start_at: datetime  # первый pickup
     start: Point
-    end_at: datetime  # последний drop-off
+    end_at: datetime  # последний drop-off по модели фактического времени
     end: Point
     pay: float
 
     @staticmethod
     def of(trips: tuple[Trip, ...]) -> "Block":
         first = min(trips, key=lambda t: t.pickup_at)
-        ends = [_trip_end(t) for t in trips]
-        end_at, end = max(ends, key=lambda e: e[0])
         assert first.pickup
-        return Block(trips, _dt(first.pickup_at), first.pickup, end_at, end, sum(t.pay for t in trips))
+        start_at = _dt(first.pickup_at)
+        end_at = start_at + timedelta(minutes=block_minutes(trips))
+        end = _last_dropoff(trips)
+        return Block(trips, start_at, first.pickup, end_at, end, sum(t.pay for t in trips))
+
+    @property
+    def minutes(self) -> float:
+        return (self.end_at - self.start_at).total_seconds() / 60
 
 
-def _trip_end(t: Trip) -> tuple[datetime, Point]:
-    assert t.dropoff
-    if t.dropoff_at:
-        return _dt(t.dropoff_at), t.dropoff
-    return _dt(t.pickup_at) + timedelta(minutes=t.mileage * MINUTES_PER_MILE_FALLBACK), t.dropoff
+def _last_dropoff(trips: tuple[Trip, ...]) -> Point:
+    """Где блок заканчивается: для одиночного — его DO, для группы — DO последнего по пути."""
+    if len(trips) == 1:
+        assert trips[0].dropoff
+        return trips[0].dropoff
+    last = max(trips, key=lambda t: t.pickup_at)
+    assert last.pickup
+    here = last.pickup
+    left = [t.dropoff for t in trips if t.dropoff]
+    while len(left) > 1:
+        left.remove(min(left, key=lambda p: haversine_miles(here, p)))
+    return left[0]
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,16 @@ class Plan:
     @property
     def trip_ids(self) -> set[int]:
         return {t.id for leg in self.legs for t in leg.block.trips}
+
+    @property
+    def busy_minutes(self) -> float:
+        """Порожняк + ожидание + блоки — вся занятость водителя по плану."""
+        return sum(leg.deadhead_minutes + leg.wait_minutes + leg.block.minutes for leg in self.legs)
+
+    @property
+    def per_hour(self) -> float:
+        busy = self.busy_minutes
+        return self.pay / busy * 60 if busy else 0.0
 
     @property
     def score(self) -> float:
@@ -106,15 +121,15 @@ def plan_route(
         for b in blocks:
             if any(t.id in used for t in b.trips):
                 continue
-            deadhead = drive_minutes(here, b.start)
+            deadhead = drive_minutes(here, b.start, now)
             arrive = now + timedelta(minutes=deadhead)
             if arrive > b.start_at + timedelta(minutes=LATE_SLACK_MINUTES):
                 continue
             wait = max(0.0, (b.start_at - arrive).total_seconds() / 60)
             if wait > MAX_WAIT_MINUTES:
                 continue
-            busy = deadhead + wait + (b.end_at - b.start_at).total_seconds() / 60
-            value = b.pay / max(busy, 1) * GROUP_BONUS.get(len(b.trips), GROUP_BONUS[3])
+            busy = deadhead + wait + b.minutes
+            value = b.pay / max(busy, 1)
             if best is None or value > best[0]:
                 best = (value, Leg(b, deadhead, wait))
         if best is None:

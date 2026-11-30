@@ -1,18 +1,21 @@
-"""Правила «хорошего» трипа по опыту диспетчеров.
+"""Правила «хорошего» трипа и группы — по доллару в час фактической занятости.
 
-- до 3 миль — от $18;
-- 3–10 миль — от $20;
-- 10–20 миль — от $25;
-- 20+ миль — от $45.
-Трипы до 20 миль — не дольше 30 минут PU→DO (для 10+ миль время обязано быть известно).
+Время берётся из модели архива (bot.travel), а не из плана брокера: трип $25 / 7 миль
+на деле занимает ~35–40 минут и для дабла невыгоден.
+
+- одиночный трип: от $50 в час и не дешевле минимума по милям (короткие дешёвые
+  трипы съедает порожняк до них);
+- дабл/трипл/мульти: от $70 в час на весь блок.
+Цель на смену 10–12 часов — $400+, в идеале $500–600.
 """
 
-from bot.models import Trip
+from bot.models import Trip, TripGroup
+from bot.travel import block_minutes, busy_minutes
 
 BIG_PAY = 50.0
-MAX_MINUTES = 30
-NO_TIME_LIMIT_FROM_MILES = 20
-TIME_REQUIRED_FROM_MILES = 10
+SOLO_MIN_PER_HOUR = 50.0
+GROUP_MIN_PER_HOUR = 70.0
+DAY_TARGET = 400.0
 
 
 def min_pay(mileage: float) -> float:
@@ -26,15 +29,22 @@ def min_pay(mileage: float) -> float:
     return 45
 
 
+def per_hour(t: Trip) -> float:
+    """Доллары в час занятости одиночным трипом."""
+    return t.pay / busy_minutes(t) * 60
+
+
+def group_per_hour(g: TripGroup) -> float:
+    """Доллары в час занятости всем блоком группы."""
+    return g.total_pay / block_minutes(g.trips) * 60
+
+
 def is_good(t: Trip) -> bool:
-    if t.pay < min_pay(t.mileage):
-        return False
-    if t.mileage >= NO_TIME_LIMIT_FROM_MILES:
-        return True
-    minutes = t.duration_minutes
-    if minutes is None:
-        return t.mileage < TIME_REQUIRED_FROM_MILES
-    return minutes <= MAX_MINUTES
+    return t.pay >= min_pay(t.mileage) and per_hour(t) >= SOLO_MIN_PER_HOUR
+
+
+def is_good_group(g: TripGroup) -> bool:
+    return group_per_hour(g) >= GROUP_MIN_PER_HOUR
 
 
 def is_big(t: Trip) -> bool:
@@ -42,6 +52,5 @@ def is_big(t: Trip) -> bool:
 
 
 def rank_key(t: Trip) -> float:
-    """Чем больше, тем лучше: доллары в час по PU→DO, без времени — $/миля как запасной вариант."""
-    per_hour = t.pay_per_hour
-    return per_hour if per_hour is not None else t.pay_per_mile * 20
+    """Чем больше, тем лучше: доллары в час занятости."""
+    return per_hour(t)

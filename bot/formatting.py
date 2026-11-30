@@ -5,21 +5,25 @@ from html import escape
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.models import Trip, TripGroup
+from bot.rules import GROUP_MIN_PER_HOUR, SOLO_MIN_PER_HOUR, group_per_hour, per_hour
 from bot.scoring import maps_link
+from bot.travel import block_minutes, ride_minutes
 
 MESSAGE_LIMIT = 4000
 
 
 def trip_line(t: Trip) -> str:
-    """Короткая строка трипа: ID со ссылкой на маршрут, время PU–DO, районы, мили, минуты, цена."""
+    """Короткая строка трипа: ID, плановые PU–DO, районы, мили, реальные минуты, цена, $/час.
+
+    Минуты и $/час — по модели фактических поездок, а не по плану брокера.
+    """
     times = t.pickup_at[11:16] + (f"–{t.dropoff_at[11:16]}" if t.dropoff_at else "")
-    minutes = t.duration_minutes
-    per_hour = t.pay_per_hour
+    hourly = per_hour(t)
+    mark = "✅" if hourly >= SOLO_MIN_PER_HOUR else "⚠️"
     return (
         f'<a href="{maps_link(t.pickup, t.dropoff)}">{escape(t.trip_id)}</a> '
         f"<b>{times}</b> {escape(t.pickup_county)} → {escape(t.dropoff_county)} · "
-        f"{t.mileage:.1f} mi" + (f" · {round(minutes)} мин" if minutes else "") +
-        f" · <b>${t.pay:.2f}</b>" + (f" · ${per_hour:.0f}/ч" if per_hour else "")
+        f"{t.mileage:.1f} mi · ~{round(ride_minutes(t))} мин · <b>${t.pay:.2f}</b> · {mark}${hourly:.0f}/ч"
     )
 
 
@@ -43,8 +47,11 @@ def group_title(g: TripGroup) -> str:
 def group_text(g: TripGroup) -> str:
     """Карточка группы: сумма, разброс pickup/drop-off, все трипы с адресами."""
     cards = "\n\n".join(trip_card(t) for t in g.trips)
+    hourly = group_per_hour(g)
+    mark = "✅" if hourly >= GROUP_MIN_PER_HOUR else "⚠️"
     return (
-        f"🔗 <b>{group_title(g)} ${g.total_pay:.2f}</b> · 👥 {g.passengers}\n"
+        f"🔗 <b>{group_title(g)} ${g.total_pay:.2f}</b> · 👥 {g.passengers} · "
+        f"весь блок ~{round(block_minutes(g.trips))} мин · {mark}<b>${hourly:.0f}/ч</b>\n"
         f"pickup-ы в пределах {g.pickup_spread_miles:.1f} mi и {round(g.span_minutes)} мин, "
         f"drop-off-ы в пределах {g.dropoff_spread_miles:.1f} mi\n\n{cards}"
     )

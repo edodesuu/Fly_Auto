@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from bot.models import Point, Trip
-from bot.planner import LATE_SLACK_MINUTES, Block, build_blocks, drive_minutes
+from bot.planner import LATE_SLACK_MINUTES, Block, build_blocks
 from bot.timefilter import TimeWindow
+from bot.travel import busy_minutes, drive_minutes
 
 DEADHEAD_PENALTY = 0.3  # $ за порожнюю минуту — как в Plan.score
 MIN_GAIN_DOLLARS = 5.0
@@ -40,9 +41,10 @@ class Swap:
 
 
 def _end(t: Trip) -> Stop:
+    """Когда водитель освободится: плановый pickup + фактическая по архиву длительность."""
     assert t.dropoff
-    at = t.dropoff_at or t.pickup_at
-    return Stop(t.dropoff, datetime.fromisoformat(at))
+    at = datetime.fromisoformat(t.pickup_at) + timedelta(minutes=busy_minutes(t))
+    return Stop(t.dropoff, at)
 
 
 def _start(t: Trip) -> Stop:
@@ -52,12 +54,12 @@ def _start(t: Trip) -> Stop:
 
 def _slot_value(pay: float, prev: Stop, start: Stop, end: Stop, nxt: Stop | None) -> float | None:
     """Ценность блока в слоте или None, если по времени не влезает."""
-    to_start = drive_minutes(prev.point, start.point)
+    to_start = drive_minutes(prev.point, start.point, prev.at)
     if prev.at + timedelta(minutes=to_start) > start.at + timedelta(minutes=LATE_SLACK_MINUTES):
         return None
     after = 0.0
     if nxt is not None:
-        after = drive_minutes(end.point, nxt.point)
+        after = drive_minutes(end.point, nxt.point, end.at)
         if end.at + timedelta(minutes=after) > nxt.at + timedelta(minutes=LATE_SLACK_MINUTES):
             return None
     return pay - DEADHEAD_PENALTY * (to_start + after)
@@ -87,7 +89,7 @@ def suggest_swaps(
         nxt = _start(trips[i + 1]) if i + 1 < len(trips) else None
         old_value = _slot_value(old.pay, prev, _start(old), _end(old), nxt)
         if old_value is None:
-            old_value = old.pay - DEADHEAD_PENALTY * drive_minutes(prev.point, _start(old).point)
+            old_value = old.pay - DEADHEAD_PENALTY * drive_minutes(prev.point, _start(old).point, prev.at)
         best: Swap | None = None
         for b in blocks:
             if any(t.id in used for t in b.trips):

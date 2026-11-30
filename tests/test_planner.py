@@ -27,7 +27,7 @@ def test_plan_prefers_double_near_driver_and_chains() -> None:
     a = trip(1, "08:30", "09:00", NEAR_HOME, QUEENS, 30)
     b = trip(2, "08:35", "09:05", NEAR_HOME_2, NEAR_QUEENS, 30)
     far = trip(3, "08:30", "09:00", FAR, QUEENS, 35)
-    nxt = trip(4, "09:20", "09:50", NEAR_QUEENS, HOME, 28)
+    nxt = trip(4, "09:45", "10:20", NEAR_QUEENS, HOME, 28)  # дабл до Квинса реально кончается ~9:30
     plan = plan_route(HOME, datetime(2026, 11, 30, 8, 0), [far, a, b, nxt], WIN)
     assert [sorted(t.id for t in leg.block.trips) for leg in plan.legs] == [[1, 2], [4]]
 

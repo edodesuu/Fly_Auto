@@ -13,7 +13,7 @@ from bot.dispatch import now_ny, plan_for
 from bot.driver_handlers import send_plan
 from bot.formatting import chunk_lines, group_keyboard, group_text, trip_line
 from bot.planner import is_better
-from bot.rules import BIG_PAY, is_big, is_good, rank_key
+from bot.rules import BIG_PAY, group_per_hour, is_big, is_good, is_good_group, rank_key
 from bot.scanner import Scanner, ScanResult, groups_in_window
 from bot.state import BotState
 from bot.timefilter import TimeWindow, by_time, in_window
@@ -33,7 +33,8 @@ def build_messages(result: ScanResult, window: TimeWindow | None, with_good: boo
         return [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов{where}. "
                  "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
     messages: list[Message] = []
-    best_doubles = sorted(result.new_doubles, key=lambda d: d.total_pay, reverse=True)
+    good_doubles = [d for d in result.new_doubles if is_good_group(d)]
+    best_doubles = sorted(good_doubles, key=group_per_hour, reverse=True)
     for d in groups_in_window(best_doubles[:DOUBLES_LIMIT * 4], window)[:DOUBLES_LIMIT]:
         messages.append((group_text(d), group_keyboard(d)))
     fresh = [t for t in result.fresh if in_window(t, window)]
