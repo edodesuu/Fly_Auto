@@ -1,6 +1,7 @@
 """Команды бота."""
 
-from aiogram import Router
+from aiogram import Bot, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import BotCommand, Message
 
@@ -49,6 +50,7 @@ HELP = (
     "   /time 07:30-10:15 · /time 22-02 (через полночь) · /time off — снять · /time — текущее\n"
     "/status — последний скан, число трипов, окно, ошибки\n"
     "/pause · /resume — выключить/включить уведомления\n"
+    "/clear — удалить сообщения чата (Telegram даёт удалять только моложе 48 ч)\n"
     "/help — это описание\n\n"
     "Время в окне, указанное в команде, важнее окна из /time. Окно и пауза сбрасываются при "
     "перезапуске бота."
@@ -62,6 +64,7 @@ COMMANDS = [
     BotCommand(command="status", description="Состояние сканера"),
     BotCommand(command="pause", description="Выключить уведомления"),
     BotCommand(command="resume", description="Включить уведомления"),
+    BotCommand(command="clear", description="Очистить чат"),
     BotCommand(command="help", description="Описание бота"),
 ]
 
@@ -69,6 +72,26 @@ COMMANDS = [
 @router.message(CommandStart())
 async def start(message: Message) -> None:
     await message.answer(START)
+
+
+CLEAR_DEPTH = 2000
+DELETE_BATCH = 100  # лимит deleteMessages
+
+
+@router.message(Command("clear"))
+async def clear(message: Message, bot: Bot) -> None:
+    """Удаляет последние сообщения чата.
+
+    Списка сообщений Bot API не даёт, но ID в личном чате идут подряд, поэтому удаляем диапазон
+    до текущего ID. Telegram разрешает удалять только сообщения моложе 48 часов; ненайденные пропускает.
+    """
+    last = message.message_id
+    for top in range(last, max(last - CLEAR_DEPTH, 0), -DELETE_BATCH):
+        ids = list(range(top, max(top - DELETE_BATCH, 0), -1))
+        try:
+            await bot.delete_messages(message.chat.id, ids)
+        except TelegramBadRequest:
+            pass  # в пачке нечего удалять (старше 48 ч или уже удалено)
 
 
 @router.message(Command("help"))
