@@ -64,7 +64,9 @@ async def notify(bot: Bot, settings: Settings, state: BotState, result: ScanResu
                 break
 
 
-async def replan_watches(bot: Bot, scanner: Scanner, state: BotState, asm: AsmClient | None) -> None:
+async def replan_watches(
+    bot: Bot, scanner: Scanner, state: BotState, asm: AsmClient | None, provider_id: int
+) -> None:
     """Пересчитывает планы /driver: заменяет, если трип ушёл с биржи или нашёлся вариант лучше."""
     if asm is None or not state.watches:
         return
@@ -74,7 +76,8 @@ async def replan_watches(bot: Bot, scanner: Scanner, state: BotState, asm: AsmCl
         driver = drivers.get(watch.driver_id)
         if driver is None:
             continue
-        new = plan_for(driver, watch.window, scanner, state.reserved_trip_ids(except_driver=watch.driver_id))
+        new = await plan_for(driver, watch.window, scanner, asm, provider_id,
+                             state.reserved_trip_ids(except_driver=watch.driver_id))
         gone = watch.plan.trip_ids - available
         if gone:
             title = f"♻️ Трипы ушли с биржи ({len(gone)}), новый план"
@@ -96,7 +99,7 @@ async def scan_loop(
             log.info("Скан: на бирже %d, новых %d, даблов %d",
                      result.total, len(result.fresh), len(result.new_doubles))
             await notify(bot, settings, state, result)
-            await replan_watches(bot, scanner, state, asm)
+            await replan_watches(bot, scanner, state, asm, settings.sentry_provider_id)
         except SessionTakenError as e:
             state.last_error = str(e)
             log.warning("Sentry: %s", e)
@@ -118,7 +121,7 @@ async def main() -> None:
     if asm is None:
         log.warning("ASM_DB_PASSWORD не задан: /driver отключён")
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm)
+    dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm, provider_id=settings.sentry_provider_id)
     dp.message.outer_middleware(AllowListMiddleware(settings.allowed_user_ids))
     dp.include_router(router)
     dp.include_router(driver_router)

@@ -15,6 +15,7 @@ class Settings:
     sentry_auth: str | None
     poll_seconds: int
     asm_db_password: str | None
+    sentry_provider_id: int  # transportation_provider.id компании в sentry
 
 
 def load_settings() -> Settings:
@@ -32,4 +33,5 @@ def load_settings() -> Settings:
         sentry_auth=os.getenv("SENTRY_AUTH") or None,
         poll_seconds=int(os.getenv("POLL_SECONDS", "20")),
         asm_db_password=os.getenv("ASM_DB_PASSWORD") or None,
+        sentry_provider_id=int(os.getenv("SENTRY_PROVIDER_ID", "1150")),
     )

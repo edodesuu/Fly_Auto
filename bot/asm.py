@@ -16,7 +16,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +31,9 @@ VENDOR_DIR = Path(__file__).resolve().parent.parent / "vendor"
 CACHE_SECONDS = 60
 GET_CARS = "MTF.PK_CARS.GETCARSLIST"
 GET_DRIVERS = "MTF.PK_DRIVERS.GETDRIVERSLIST"
-ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS})
+GET_ROUTES = "MTF.PK_ROUTES.GETROUTESONDATE"
+ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS, GET_ROUTES})
+DONE_ROUTE_STATUS = "DO"  # высажен
 ACTIVE_STATUS = "A"
 
 
@@ -65,6 +67,16 @@ class DriverLocation:
     updated_at: datetime | None
 
 
+@dataclass(frozen=True)
+class Assignment:
+    """Трип, назначенный водителю в ASM на день."""
+
+    trip_id: str  # как в sentry: STY-9315789-B
+    driver_id: str
+    route_status: str  # DR, PU, DO, CN…
+    active: bool  # не отменён и ещё не выполнен
+
+
 def read_asm_config(path: Path = ASM_CONFIG) -> AsmConnection:
     """Параметры подключения из ASM.exe.Config (первый сервер)."""
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -87,6 +99,8 @@ class AsmClient:
         self._connection: oracledb.Connection | None = None
         self._cache: list[DriverLocation] = []
         self._cache_at = 0.0
+        self._company_ids: set[int] = set()
+        self._routes: dict[tuple[date, int], tuple[float, list[Assignment]]] = {}
         self._lock = asyncio.Lock()
 
     def _connect(self) -> oracledb.Connection:
@@ -127,8 +141,27 @@ class AsmClient:
         cars = await self.call(GET_CARS, [None])
         drivers = await self.call(GET_DRIVERS, [None, None])
         self._cache = join_drivers(drivers, cars)
+        self._company_ids = {int(d["COMPANY_ID"]) for d in drivers if d.get("COMPANY_ID")}
         self._cache_at = time.monotonic()
         return self._cache
+
+    async def assignments(self, day: date) -> list[Assignment]:
+        """Назначения водителей своей компании на день; не чаще раза в CACHE_SECONDS на компанию.
+
+        Компания обязательно передаётся фильтром — без него геттер отдаёт весь день всех компаний.
+        """
+        if not self._company_ids:
+            await self.drivers()
+        result: list[Assignment] = []
+        for company_id in sorted(self._company_ids):
+            key = (day, company_id)
+            cached = self._routes.get(key)
+            if cached is None or time.monotonic() - cached[0] >= CACHE_SECONDS:
+                rows = await self.call(GET_ROUTES, [datetime.combine(day, datetime.min.time()), None, company_id])
+                cached = (time.monotonic(), parse_assignments(rows))
+                self._routes[key] = cached
+            result += cached[1]
+        return result
 
     def close(self) -> None:
         if self._connection is not None:
@@ -159,6 +192,21 @@ def join_drivers(drivers: list[dict[str, Any]], cars: list[dict[str, Any]]) -> l
             updated_at=car.get("LAST_KNOWN_LAT_LON_UPD_DT"),
         ))
     return result
+
+
+def parse_assignments(rows: list[dict[str, Any]]) -> list[Assignment]:
+    """Строки GETROUTESONDATE → назначения (без водителя — пропускаем)."""
+    return [
+        Assignment(
+            trip_id=str(r["TRIP_ID"]),
+            driver_id=str(r["DRIVER_ID"]),
+            route_status=str(r.get("ROUTE_ST") or ""),
+            active=r.get("FLAG_CANCEL") != "Y" and r.get("FLAG_FINISH") != "Y"
+            and r.get("ROUTE_ST") != DONE_ROUTE_STATUS,
+        )
+        for r in rows
+        if r.get("DRIVER_ID") and r.get("TRIP_ID")
+    ]
 
 
 def find_driver(drivers: list[DriverLocation], query: str) -> list[DriverLocation]:

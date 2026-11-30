@@ -65,6 +65,7 @@ class Leg:
 @dataclass
 class Plan:
     legs: list[Leg] = field(default_factory=list)
+    after: Trip | None = None  # последний назначенный трип водителя, от DO которого строили
 
     @property
     def pay(self) -> float:

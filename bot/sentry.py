@@ -42,6 +42,14 @@ def _is_session_lost(status: int, body: str) -> bool:
     return "expired" in lowered or "unauthorized" in lowered or "<html" in lowered
 
 
+OWN_TRIPS_PATH = "/rest/view/transportation_provider_trips_data_active.json"
+OWN_EXPAND = ",".join([
+    "leg.service_level",
+    "leg.pick_up.location.county",
+    "leg.drop_off.location.county",
+])
+
+
 class SentryError(Exception):
     """Ошибка обращения к sentry."""
 
@@ -92,7 +100,7 @@ class SentryClient:
         self._last_login = time.monotonic()
         log.info("Вошёл в sentry, получен новый токен")
 
-    async def _get_json(self, path: str, params: dict[str, str]) -> Any:
+    async def get_json(self, path: str, params: dict[str, str]) -> Any:
         if self._token is None:
             await self.login()
         for attempt in range(2):
@@ -133,7 +141,7 @@ class SentryClient:
         page = 1
         while True:
             # sort без «+»: закодированный %2B сервер отвергает с 400.
-            body = await self._get_json("/rest/marketplace/trips.json", {
+            body = await self.get_json("/rest/marketplace/trips.json", {
                 "expand": EXPAND,
                 "page_size": str(PAGE_SIZE),
                 "page_count": "1",
@@ -148,3 +156,20 @@ class SentryClient:
             if len(body) < PAGE_SIZE:
                 return trips
             page += 1
+
+    async def fetch_own_trips(self, provider_id: int, date_min: str, date_max: str) -> list[Trip]:
+        """Трипы, уже взятые компанией (одна страница до PAGE_SIZE): плановые PU/DO и координаты."""
+        # sort без «+»: закодированный %2B сервер отвергает с 400.
+        body = await self.get_json(OWN_TRIPS_PATH, {
+            "expand": OWN_EXPAND,
+            "page_size": str(PAGE_SIZE),
+            "page_count": "1",
+            "page": "1",
+            "date_min": date_min,
+            "date_max": date_max,
+            "transportation_provider.id": str(provider_id),
+            "sort": "scheduled_pick_up_timestamp",
+        })
+        if not isinstance(body, list):
+            raise SentryError("sentry вернул не массив трипов компании")
+        return [parse_trip(x) for x in body]

@@ -34,7 +34,8 @@ async def send_plan(bot: Bot, driver: DriverLocation, watch: DriverWatch, title:
 
 @router.message(Command("driver"))
 async def driver_cmd(
-    message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState, asm: AsmClient | None
+    message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState,
+    asm: AsmClient | None, provider_id: int,
 ) -> None:
     if asm is None:
         await message.answer("ASM не подключён: нет ASM_DB_PASSWORD в .env.")
@@ -57,7 +58,8 @@ async def driver_cmd(
         return
     driver = found[0]
     window = window or DEFAULT_WINDOW
-    plan = plan_for(driver, window, scanner, bot_state.reserved_trip_ids(except_driver=driver.driver_id))
+    plan = await plan_for(driver, window, scanner, asm, provider_id,
+                          bot_state.reserved_trip_ids(except_driver=driver.driver_id))
     watch = DriverWatch(message.chat.id, driver.driver_id, driver.name, window, plan)
     bot_state.watches[driver.driver_id] = watch
     assert message.bot

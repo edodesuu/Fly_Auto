@@ -1,5 +1,6 @@
 """Состояние сканера биржи: последние трипы и какие из них уже видели."""
 
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -12,6 +13,7 @@ from bot.sentry import SentryClient
 from bot.timefilter import TimeWindow, by_time, in_window
 
 NY = ZoneInfo("America/New_York")
+OWN_CACHE_SECONDS = 60
 
 
 @dataclass
@@ -30,6 +32,18 @@ class Scanner:
     upcoming: list[Trip] = field(default_factory=list)
     last_scan_at: datetime | None = None
     scans: int = 0
+    _own: tuple[float, list[Trip]] = (0.0, [])
+
+    async def own_trips(self, provider_id: int) -> list[Trip]:
+        """Трипы, уже взятые компанией на сегодня–завтра; кэш OWN_CACHE_SECONDS."""
+        if time.monotonic() - self._own[0] < OWN_CACHE_SECONDS:
+            return self._own[1]
+        now = datetime.now(NY)
+        trips = await self.client.fetch_own_trips(
+            provider_id, now.date().isoformat(), (now + timedelta(days=1)).date().isoformat()
+        )
+        self._own = (time.monotonic(), trips)
+        return trips
 
     async def scan(self) -> ScanResult:
         now = datetime.now(NY)

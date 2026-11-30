@@ -67,3 +67,20 @@ def test_join_drivers_by_car_and_skip_inactive() -> None:
     got = join_drivers(drivers, cars)
     assert [(d.driver_id, d.name, d.vehicle) for d in got] == [("7", "ADIL, UZAIR", "LF-0050"), ("9", "NO, GPS", "LF-0063")]
     assert got[0].point == Point(40.65, -73.95) and got[1].point is None
+
+
+def test_route_start_from_last_assigned_dropoff() -> None:
+    from bot.asm import Assignment
+    from bot.dispatch import route_start
+    driver = DriverLocation("7", "ADIL, UZAIR", "LF-0050", HOME, None)
+    early = trip(1, "08:00", "08:40", HOME, NEAR_HOME, 0)
+    last = trip(2, "09:30", "10:15", NEAR_HOME, QUEENS, 0)
+    canceled = trip(3, "11:00", "11:30", QUEENS, FAR, 0)
+    other = trip(4, "12:00", "12:30", QUEENS, FAR, 0)
+    assignments = [Assignment("T1", "7", "DR", True), Assignment("T2", "7", "DR", True),
+                   Assignment("T3", "7", "CN", False), Assignment("T4", "8", "DR", True)]
+    now = datetime(2026, 11, 30, 7, 0)
+    start, at, after = route_start(driver, assignments, [early, last, canceled, other], WIN, now)
+    assert after is last and start == QUEENS and at == datetime(2026, 11, 30, 10, 15)
+    start, at, after = route_start(driver, [], [early], WIN, now)
+    assert after is None and start == HOME and at == datetime(2026, 11, 30, 8, 0)
