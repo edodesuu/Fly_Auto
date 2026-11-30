@@ -5,9 +5,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from bot.counties import ANY, matches
-from bot.models import DoubleTrip, Trip
+from bot.models import Trip, TripGroup
 from bot.rules import is_big, is_good, rank_key
-from bot.scoring import find_doubles
+from bot.scoring import find_doubles, find_groups
 from bot.sentry import SentryClient
 from bot.timefilter import TimeWindow, by_time, in_window
 
@@ -19,7 +19,7 @@ class ScanResult:
     total: int
     upcoming: list[Trip]
     fresh: list[Trip]
-    new_doubles: list[DoubleTrip]
+    new_doubles: list[TripGroup]
     first_run: bool
 
 
@@ -44,7 +44,7 @@ class Scanner:
         fresh_ids = {t.id for t in fresh}
         new_doubles = [
             d for d in find_doubles(upcoming)
-            if d.first.id in fresh_ids or d.second.id in fresh_ids
+            if any(t.id in fresh_ids for t in d.trips)
         ]
         first_run = self.scans == 0
         self.upcoming = upcoming
@@ -67,11 +67,26 @@ class Scanner:
         """Трипы от $50 в окне, по времени pickup."""
         return by_time([t for t in self.upcoming if is_big(t) and in_window(t, window)])
 
-    def doubles(self, window: TimeWindow | None = None) -> list[DoubleTrip]:
-        """Даблы, где оба трипа в окне, по времени первого pickup."""
-        return doubles_in_window(find_doubles(self.upcoming), window)
+    def groups(
+        self,
+        min_size: int,
+        max_size: int | None,
+        pickup: str = ANY,
+        dropoff: str = ANY,
+        window: TimeWindow | None = None,
+    ) -> list[TripGroup]:
+        """Группы трипов по одному маршруту среди трипов района и окна, по времени первого pickup.
+
+        Фильтр применяется до поиска: каждый трип группы едет pickup→dropoff нужных районов.
+        """
+        pool = [
+            t for t in self.upcoming
+            if in_window(t, window)
+            and matches(t.pickup_county, pickup) and matches(t.dropoff_county, dropoff)
+        ]
+        return find_groups(pool, min_size, max_size)
 
 
-def doubles_in_window(doubles: list[DoubleTrip], window: TimeWindow | None) -> list[DoubleTrip]:
-    found = [d for d in doubles if in_window(d.first, window) and in_window(d.second, window)]
-    return sorted(found, key=lambda d: d.first.pickup_at)
+def groups_in_window(groups: list[TripGroup], window: TimeWindow | None) -> list[TripGroup]:
+    found = [g for g in groups if all(in_window(t, window) for t in g.trips)]
+    return sorted(found, key=lambda g: g.first.pickup_at)

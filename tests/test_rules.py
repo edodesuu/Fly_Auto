@@ -102,3 +102,16 @@ def test_split_window_leaves_route() -> None:
 
 def test_by_time_orders_by_pickup() -> None:
     assert [t.pickup_at[11:16] for t in by_time([at("10:00"), at("07:15"), at("08:30")])] == ["07:15", "08:30", "10:00"]
+
+
+def test_scanner_groups_filter_by_county() -> None:
+    from bot.scanner import Scanner
+    from bot.models import Point as Pt
+    pick, drop = Pt(40.699, -73.915), Pt(40.87, -73.83)
+    def mk(i: int, pc: str, dc: str) -> Trip:
+        return Trip(i, f"T{i}", f"2026-11-30 08:0{i}:00", pc, dc, "", "", pick, drop, 10, 30, 1, "")
+    s = Scanner(client=None)  # type: ignore[arg-type]  # сеть не нужна
+    s.upcoming = [mk(1, "Kings", "Bronx"), mk(2, "Kings", "Bronx"), mk(3, "Queens", "Bronx"), mk(4, "Queens", "Bronx")]
+    kb = s.groups(2, 2, "Kings", "Bronx")
+    assert [sorted(t.id for t in g.trips) for g in kb] == [[1, 2]]
+    assert s.groups(2, 2, "Kings", "Queens") == []

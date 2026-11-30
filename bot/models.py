@@ -48,16 +48,25 @@ class Trip:
 
 
 @dataclass(frozen=True)
-class DoubleTrip:
-    first: Trip
-    second: Trip
-    pickup_gap_miles: float
-    pickup_gap_minutes: float
-    dropoff_gap_miles: float
+class TripGroup:
+    """Несколько трипов, которые одна машина везёт вместе: близкие pickup-ы и drop-off-ы."""
+
+    trips: tuple[Trip, ...]  # по времени pickup
+    pickup_spread_miles: float  # самая большая дистанция между pickup-ами
+    span_minutes: float  # от первого до последнего pickup
+    dropoff_spread_miles: float
+
+    @property
+    def first(self) -> Trip:
+        return self.trips[0]
 
     @property
     def total_pay(self) -> float:
-        return self.first.pay + self.second.pay
+        return sum(t.pay for t in self.trips)
+
+    @property
+    def passengers(self) -> int:
+        return sum(t.passengers for t in self.trips)
 
 
 def _point(location: dict[str, Any]) -> Point | None:

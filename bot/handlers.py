@@ -6,7 +6,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import BotCommand, Message
 
 from bot.counties import ANY, parse_route
-from bot.formatting import chunk_lines, double_keyboard, double_text, trip_line
+from bot.formatting import chunk_lines, group_keyboard, group_text, trip_line
 from bot.models import Trip
 from bot.rules import BIG_PAY
 from bot.scanner import Scanner
@@ -16,7 +16,7 @@ from bot.timefilter import TimeWindow, parse_window, split_window
 router = Router()
 
 TOP_LIMIT = 20
-DOUBLES_LIMIT = 5
+GROUPS_LIMIT = 15
 TOP_HELP = (
     "Формат: /top [откуда] [куда] [время]\n"
     "Районы: bk (Kings), qn (Queens), mn (New York), bx (Bronx), si (Richmond), * — любой.\n"
@@ -30,7 +30,8 @@ START = (
 HELP = (
     "<b>Что делает бот</b>\n"
     "Каждые ~20–50 с сканирует биржу свободных трипов sentry и присылает новое:\n"
-    "🔗 дабл трипы — pickup-ы ближе 1.5 mi и 30 мин, drop-off-ы ближе 3 mi; кнопка «Общий маршрут»;\n"
+    "🔗 дабл трипы — pickup-ы ближе 1.5 mi и 30 мин, drop-off-ы ближе 3 mi, до 4 пассажиров; "
+    "кнопка «Общий маршрут»;\n"
     "💎 трипы от $50;\n"
     "🆕 хорошие трипы (до 10 лучших по $/час).\n"
     "Первый скан после запуска только запоминает биржу, без уведомлений.\n\n"
@@ -45,8 +46,11 @@ HELP = (
     "   районы: bk Kings · qn Queens · mn New York · bx Bronx · si Richmond · * любой\n"
     "   примеры: /top bk qn · /top mn bx 8-11 · /top * bk · /top 14-18\n"
     "/big [время] — трипы от $50\n"
-    "/doubles [время] — 5 лучших дабл трипов\n"
-    "/time 8-12 — окно времени pickup для всего: уведомлений, /top, /big, /doubles\n"
+    "/doubles [откуда] [куда] [время] — все дабл трипы, напр. /doubles bk qn 8-12\n"
+    "/triples [откуда] [куда] [время] — по 3 трипа на одну машину\n"
+    "/multi [откуда] [куда] [время] — 3 и больше трипов по одному маршруту\n"
+    "   группы не фильтруются по цене — главное, что по пути; каждый трип только в одной группе\n"
+    "/time 8-12 — окно времени pickup для всего: уведомлений и всех списков\n"
     "   /time 07:30-10:15 · /time 22-02 (через полночь) · /time off — снять · /time — текущее\n"
     "/status — последний скан, число трипов, окно, ошибки\n"
     "/pause · /resume — выключить/включить уведомления\n"
@@ -59,7 +63,9 @@ HELP = (
 COMMANDS = [
     BotCommand(command="top", description="Хорошие трипы: /top bk qn 8-12"),
     BotCommand(command="big", description="Трипы от $50"),
-    BotCommand(command="doubles", description="Дабл трипы"),
+    BotCommand(command="doubles", description="Дабл трипы: /doubles bk qn 8-12"),
+    BotCommand(command="triples", description="Трипл трипы (3 по одному маршруту)"),
+    BotCommand(command="multi", description="3+ трипа по одному маршруту"),
     BotCommand(command="time", description="Окно времени pickup: /time 8-12, /time off"),
     BotCommand(command="status", description="Состояние сканера"),
     BotCommand(command="pause", description="Выключить уведомления"),
@@ -129,7 +135,7 @@ async def time_window(message: Message, command: CommandObject, bot_state: BotSt
         await message.answer("Не понял время. Примеры: /time 8-12 · /time 07:30-10:15 · /time 22-02")
         return
     bot_state.windows[message.chat.id] = window
-    await message.answer(f"⏰ Окно {window}: уведомления, /top, /big и /doubles — только трипы с pickup в нём.")
+    await message.answer(f"⏰ Окно {window}: уведомления и все списки — только трипы с pickup в нём.")
 
 
 @router.message(Command("top"))
@@ -164,18 +170,52 @@ def _label(county: str) -> str:
     return "любой" if county == ANY else county
 
 
+async def _send_groups(
+    message: Message,
+    command: CommandObject,
+    scanner: Scanner,
+    bot_state: BotState,
+    min_size: int,
+    max_size: int | None,
+    name: str,
+) -> None:
+    """Общий обработчик /doubles, /triples, /multi: районы и время как в /top, все группы по времени."""
+    override, rest = split_window(command.args)
+    route = parse_route(rest)
+    if route is None:
+        await message.answer(TOP_HELP)
+        return
+    pickup, dropoff = route
+    window = _window(message, bot_state, override)
+    found = scanner.groups(min_size, max_size, pickup, dropoff, window)
+    title = f"{name}{_route_title(pickup, dropoff)}{_suffix(window)}"
+    if not found:
+        await message.answer(f"{title}: сейчас нет.")
+        return
+    shown = found[:GROUPS_LIMIT]
+    more = f", показываю первые {len(shown)}" if len(found) > len(shown) else ""
+    await message.answer(f"🔗 <b>{title}: {len(found)}</b>{more}")
+    for g in shown:
+        await message.answer(group_text(g), reply_markup=group_keyboard(g), disable_web_page_preview=True)
+
+
+def _route_title(pickup: str, dropoff: str) -> str:
+    return "" if (pickup, dropoff) == (ANY, ANY) else f" {_label(pickup)} → {_label(dropoff)}"
+
+
 @router.message(Command("doubles"))
 async def doubles(message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState) -> None:
-    override, _ = split_window(command.args)
-    window = _window(message, bot_state, override)
-    found = scanner.doubles(window)
-    if not found:
-        await message.answer(f"Дабл трипов{_suffix(window)} сейчас нет.")
-        return
-    best = sorted(sorted(found, key=lambda d: d.total_pay, reverse=True)[:DOUBLES_LIMIT],
-                  key=lambda d: d.first.pickup_at)
-    for d in best:
-        await message.answer(double_text(d), reply_markup=double_keyboard(d), disable_web_page_preview=True)
+    await _send_groups(message, command, scanner, bot_state, 2, 2, "Дабл трипы")
+
+
+@router.message(Command("triples"))
+async def triples(message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState) -> None:
+    await _send_groups(message, command, scanner, bot_state, 3, 3, "Трипл трипы")
+
+
+@router.message(Command("multi"))
+async def multi(message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState) -> None:
+    await _send_groups(message, command, scanner, bot_state, 3, None, "Мульти (3+)")
 
 
 @router.message(Command("status"))

@@ -11,10 +11,10 @@ from aiogram.types import InlineKeyboardMarkup
 
 from bot.access import AllowListMiddleware
 from bot.config import Settings, load_settings
-from bot.formatting import chunk_lines, double_keyboard, double_text, trip_line
+from bot.formatting import chunk_lines, group_keyboard, group_text, trip_line
 from bot.handlers import COMMANDS, router
 from bot.rules import BIG_PAY, is_big, is_good, rank_key
-from bot.scanner import Scanner, ScanResult, doubles_in_window
+from bot.scanner import Scanner, ScanResult, groups_in_window
 from bot.sentry import SentryClient, SessionTakenError
 from bot.state import BotState
 from bot.timefilter import TimeWindow, by_time, in_window
@@ -33,8 +33,8 @@ def build_messages(result: ScanResult, window: TimeWindow | None) -> list[tuple[
                  "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
     messages: list[tuple[str, InlineKeyboardMarkup | None]] = []
     best_doubles = sorted(result.new_doubles, key=lambda d: d.total_pay, reverse=True)
-    for d in doubles_in_window(best_doubles[:DOUBLES_LIMIT * 4], window)[:DOUBLES_LIMIT]:
-        messages.append((double_text(d), double_keyboard(d)))
+    for d in groups_in_window(best_doubles[:DOUBLES_LIMIT * 4], window)[:DOUBLES_LIMIT]:
+        messages.append((group_text(d), group_keyboard(d)))
     fresh = [t for t in result.fresh if in_window(t, window)]
     big = by_time([t for t in fresh if is_big(t)])
     if big:
