@@ -1,3 +1,6 @@
 *.har
 .env
 node_modules/
+.venv/
+__pycache__/
+subscribers.json

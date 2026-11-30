@@ -1,0 +1,77 @@
+"""Модели трипов биржи sentry."""
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Point:
+    lat: float
+    lng: float
+
+
+@dataclass(frozen=True)
+class Trip:
+    id: int
+    trip_id: str
+    pickup_at: str  # "YYYY-MM-DD HH:MM:SS", нью-йоркское время
+    pickup_county: str
+    dropoff_county: str
+    pickup_address: str
+    dropoff_address: str
+    pickup: Point | None
+    dropoff: Point | None
+    mileage: float
+    pay: float
+    passengers: int
+    service_level: str
+
+    @property
+    def pay_per_mile(self) -> float:
+        return self.pay / self.mileage if self.mileage > 0 else 0.0
+
+
+@dataclass(frozen=True)
+class DoubleTrip:
+    first: Trip
+    second: Trip
+    pickup_gap_miles: float
+    pickup_gap_minutes: float
+    dropoff_gap_miles: float
+
+    @property
+    def total_pay(self) -> float:
+        return self.first.pay + self.second.pay
+
+
+def _point(location: dict[str, Any]) -> Point | None:
+    c = location.get("coordinates")
+    return Point(float(c["lat"]), float(c["lng"])) if c else None
+
+
+def _address(location: dict[str, Any]) -> str:
+    parts = [location.get("street_address"), location.get("city")]
+    return ", ".join(p for p in parts if p)
+
+
+def parse_trip(raw: dict[str, Any]) -> Trip:
+    """Разбирает трип из ответа /rest/marketplace/trips.json."""
+    leg = raw["leg"]
+    pick = leg["pick_up"]["location"]
+    drop = leg["drop_off"]["location"]
+    prices = raw.get("prices") or {}
+    return Trip(
+        id=int(raw["id"]),
+        trip_id=str(raw["trip_id"]),
+        pickup_at=str(raw["scheduled_pick_up_timestamp"]),
+        pickup_county=(pick.get("county") or {}).get("name", "?"),
+        dropoff_county=(drop.get("county") or {}).get("name", "?"),
+        pickup_address=_address(pick),
+        dropoff_address=_address(drop),
+        pickup=_point(pick),
+        dropoff=_point(drop),
+        mileage=float(leg.get("mileage") or 0),
+        pay=float(prices.get("delivery_cost") or 0),
+        passengers=int(leg.get("passenger_count") or 1),
+        service_level=(leg.get("service_level") or {}).get("code", ""),
+    )

@@ -11,18 +11,23 @@ nemt.sentryms.com, ищет дабл трипы и выгодные по $/ми�
 
 ## Команды
 
-Node 22 запускает `.ts` напрямую (type stripping), сборки нет.
+Основное — Telegram-бот на Python 3.14 + aiogram 3 в `bot/`. Окружение: `.venv` (`python -m venv .venv`, `pip install -r requirements.txt`; `tzdata` нужен на Windows для `ZoneInfo`).
 
-- `npm run monitor` — бесконечный опрос (интервал `POLL_SECONDS`, по умолчанию 20 с)
-- `npm run once` — один прогон, удобно для живой проверки
-- `npm run typecheck` — `tsc` (только проверка, `noEmit`)
-- `npm test` — `node:test`; один файл: `node --test test/scoring.test.ts`, один тест: добавить `--test-name-pattern "<имя>"`
+- `.venv/Scripts/python -m bot` — запуск бота (polling + фоновый скан биржи каждые `POLL_SECONDS`)
+- `.venv/Scripts/python -m pytest` — тесты; один тест: `-k <имя>`
 
-Из-за type stripping (`erasableSyntaxOnly`) нельзя `enum`, `namespace`, parameter properties — константы делать union-типами. Импорты — с расширением `.ts`.
+Старый консольный монитор на TypeScript (`src/`, `npm run monitor`) — предшественник бота, логика та же.
 
-## Архитектура
+## Архитектура бота
 
-Поток: `sentry-client.ts` (загрузка) → `monitor.ts` (фильтр прошедших и уже виденных) → `scoring.ts` (дабл трипы, $/миля) → `format.ts` (строки консоли со ссылками Google Maps).
+- `sentry.py` — `SentryClient`: вход и перелогин при 401, загрузка биржи → `models.parse_trip`.
+- `scanner.py` — `Scanner` держит предстоящие трипы и множество виденных ID; `scan()` возвращает новые трипы и даблы, где участвует новый трип.
+- `scoring.py` — `find_doubles`: кандидаты по порогам `DoubleRules`, затем жадно по сумме оплаты, каждый трип максимум в одной паре.
+- `__main__.py` — `scan_loop` рассылает уведомления всем из `ALLOWED_USER_IDS`, кто не на `/pause`; первый скан только запоминает трипы, без спама.
+- `handlers.py` — команды `/top`, `/doubles`, `/status`, `/pause`, `/resume`; `Scanner` и `BotState` приходят через DI диспетчера (`Dispatcher(scanner=..., state=...)`).
+- `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
+
+Состояние (виденные трипы, паузы) только в памяти: после перезапуска первый скан снова «тихий».
 
 ## API sentry (из HAR)
 
