@@ -1,11 +1,11 @@
-"""Команды /driver, /drivers, /driver_off — план трипов под водителя из ASM."""
+"""Команды /driver, /find, /fix, /drivers, /driver_off — план трипов под водителя из ASM."""
 
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.asm import AsmClient, DriverLocation, find_driver
-from bot.dispatch import build_fix, fix_text, plan_for, plan_route_link, plan_text
+from bot.dispatch import build_find, build_fix, find_text, fix_text, plan_for, plan_route_link, plan_text
 from bot.formatting import chunk_lines
 from bot.scanner import Scanner
 from bot.state import BotState, DriverWatch
@@ -14,6 +14,7 @@ from bot.timefilter import TimeWindow, split_window
 router = Router()
 
 DEFAULT_WINDOW = TimeWindow("00:00", "23:59")
+FIND_USAGE = "Формат: /find &lt;имя или фамилия&gt; [время], напр. /find Kozim 8-14"
 FIX_USAGE = "Формат: /fix &lt;имя или фамилия&gt; [время], напр. /fix Kozim 10-14"
 USAGE = "Формат: /driver &lt;имя или фамилия&gt; [время], напр. /driver Kozim 8-12"
 
@@ -94,6 +95,25 @@ async def fix_cmd(
         await message.answer(f"Не смог проверить расписание: {e}")
         return
     for text in chunk_lines("", fix_text(driver, window, report).split("\n")):
+        await message.answer(text, disable_web_page_preview=True)
+
+
+@router.message(Command("find"))
+async def find_cmd(
+    message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState,
+    asm: AsmClient | None, provider_id: int,
+) -> None:
+    resolved = await _resolve_driver(message, command.args, asm, FIND_USAGE)
+    if resolved is None or asm is None:
+        return
+    driver, window = resolved
+    try:
+        report = await build_find(driver, window, scanner, asm, provider_id,
+                                  bot_state.reserved_trip_ids(except_driver=driver.driver_id))
+    except Exception as e:  # noqa: BLE001 — показать причину диспетчеру
+        await message.answer(f"Не смог подобрать трипы: {e}")
+        return
+    for text in chunk_lines("", find_text(driver, window, report).split("\n")):
         await message.answer(text, disable_web_page_preview=True)
 
 

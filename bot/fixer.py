@@ -4,28 +4,22 @@
 Каждый следующий трип в окне сравниваем с блоками биржи (одиночные и группы), которые
 влезают в тот же «слот»: водитель успевает к ним от конца предыдущего трипа и после них
 успевает к pickup следующего. Ценность слота = оплата минус штраф за порожние минуты
-до и после. Замену предлагаем, если выигрыш заметный.
+до и после. Замену предлагаем, если выигрыш заметный и блок начинается не дальше
+MAX_SHIFT_MINUTES от убираемого трипа — менять можно только трип на трип того же времени.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from bot.models import Point, Trip
-from bot.planner import LATE_SLACK_MINUTES, Block, build_blocks
+from bot.models import Trip
+from bot.planner import LATE_SLACK_MINUTES, Block, Stop, build_blocks
 from bot.timefilter import TimeWindow
 from bot.travel import busy_minutes, drive_minutes
 
 DEADHEAD_PENALTY = 0.3  # $ за порожнюю минуту — как в Plan.score
 MIN_GAIN_DOLLARS = 5.0
 MIN_GAIN_SHARE = 0.10
-
-
-@dataclass(frozen=True)
-class Stop:
-    """Где и когда водитель освобождается / должен быть."""
-
-    point: Point
-    at: datetime
+MAX_SHIFT_MINUTES = 45  # замена должна начинаться почти тогда же, когда убираемый трип
 
 
 @dataclass(frozen=True)
@@ -40,14 +34,15 @@ class Swap:
         return self.new_value - self.old_value
 
 
-def _end(t: Trip) -> Stop:
+def trip_end(t: Trip) -> Stop:
     """Когда водитель освободится: плановый pickup + фактическая по архиву длительность."""
     assert t.dropoff
     at = datetime.fromisoformat(t.pickup_at) + timedelta(minutes=busy_minutes(t))
     return Stop(t.dropoff, at)
 
 
-def _start(t: Trip) -> Stop:
+def trip_start(t: Trip) -> Stop:
+    """Где и когда водитель должен забрать пассажира."""
     assert t.pickup
     return Stop(t.pickup, datetime.fromisoformat(t.pickup_at))
 
@@ -85,14 +80,16 @@ def suggest_swaps(
     for i, old in enumerate(trips):
         if not window.contains(old):
             continue
-        prev = origin if i == 0 else _end(trips[i - 1])
-        nxt = _start(trips[i + 1]) if i + 1 < len(trips) else None
-        old_value = _slot_value(old.pay, prev, _start(old), _end(old), nxt)
+        prev = origin if i == 0 else trip_end(trips[i - 1])
+        nxt = trip_start(trips[i + 1]) if i + 1 < len(trips) else None
+        old_value = _slot_value(old.pay, prev, trip_start(old), trip_end(old), nxt)
         if old_value is None:
-            old_value = old.pay - DEADHEAD_PENALTY * drive_minutes(prev.point, _start(old).point, prev.at)
+            old_value = old.pay - DEADHEAD_PENALTY * drive_minutes(prev.point, trip_start(old).point, prev.at)
         best: Swap | None = None
         for b in blocks:
             if any(t.id in used for t in b.trips):
+                continue
+            if abs(b.start_at - trip_start(old).at) > timedelta(minutes=MAX_SHIFT_MINUTES):
                 continue
             value = _slot_value(b.pay, prev, Stop(b.start, b.start_at), Stop(b.end, b.end_at), nxt)
             if value is None:

@@ -53,6 +53,30 @@ def test_new_cancellations_quiet_first_time() -> None:
 def test_good_trips_not_sent_unless_alerts_on() -> None:
     good = Trip(1, "T1", "2026-11-30 09:00:00", "Kings", "Kings", "", "", HOME, NEAR_HOME, 2, 20, 1, "",
                 "2026-11-30 09:10:00")
-    result = ScanResult(total=1, upcoming=[good], fresh=[good], new_doubles=[], first_run=False)
+    result = ScanResult(total=1, upcoming=[good], fresh=[good], new_groups=[], first_run=False)
     assert build_messages(result, None, with_good=False) == []
     assert "хорошие" in build_messages(result, None, with_good=True)[0][0]
+
+
+def test_no_swap_with_trip_at_other_time() -> None:
+    # Убрать вечерний трип и взять утренний нельзя: замена — только на то же время.
+    origin = Stop(HOME, datetime(2026, 11, 30, 8, 0))
+    evening = trip(1, "21:50", "22:20", NEAR_HOME, QUEENS, 10)
+    morning = Trip(11, "T11", "2026-12-01 09:50:00", "Kings", "Queens", "", "", NEAR_HOME, QUEENS, 8, 59, 1, "",
+                   "2026-12-01 10:40:00")
+    same_day = trip(12, "13:00", "13:30", NEAR_HOME, QUEENS, 59)
+    day = TimeWindow("00:00", "23:59")
+    assert suggest_swaps([evening], origin, [morning, same_day], day, set()) == []
+    near = trip(13, "22:00", "22:30", NEAR_HOME, QUEENS, 59)
+    assert [s.new.trips[0].id for s in suggest_swaps([evening], origin, [morning, near], day, set())] == [13]
+
+
+def test_new_triple_notified_double_not() -> None:
+    from bot.scoring import find_groups
+    a = trip(1, "09:00", "09:30", NEAR_HOME, QUEENS, 40)
+    b = trip(2, "09:05", "09:35", NEAR_HOME_2, NEAR_QUEENS, 40)
+    c = trip(3, "09:10", "09:40", HOME, QUEENS, 40)
+    triple = find_groups([a, b, c], 3)
+    assert len(triple) == 1
+    result = ScanResult(total=3, upcoming=[a, b, c], fresh=[], new_groups=triple, first_run=False)
+    assert "ТРИПЛ" in build_messages(result, None, with_good=False)[0][0]

@@ -28,7 +28,7 @@ async def scan_loop(
             result = await scanner.scan()
             state.last_error = None
             log.info("Скан: на бирже %d, новых %d, даблов %d",
-                     result.total, len(result.fresh), len(result.new_doubles))
+                     result.total, len(result.fresh), len(result.new_groups))
             await notify_market(bot, set(settings.allowed_user_ids), state, result)
             await replan_watches(bot, scanner, state, asm, settings.sentry_provider_id)
             await watch_cancellations(bot, set(settings.allowed_user_ids), state, asm)

@@ -21,22 +21,22 @@ from bot.timefilter import TimeWindow, by_time, in_window
 log = logging.getLogger(__name__)
 
 TOP_NEW_LIMIT = 10
-DOUBLES_LIMIT = 5
+GROUPS_LIMIT = 5
 
 Message = tuple[str, InlineKeyboardMarkup | None]
 
 
 def build_messages(result: ScanResult, window: TimeWindow | None, with_good: bool) -> list[Message]:
-    """Сообщения о новом на бирже для чата: даблы, от $50 и (по /alerts) хорошие; по времени pickup."""
+    """Сообщения о новом на бирже для чата: триплы/мульти, от $50 и (по /alerts) хорошие; по времени pickup."""
     if result.first_run:
         where = f" (окно ⏰ {window})" if window else ""
         return [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов{where}. "
-                 "Дальше присылаю только новые. /top, /big и /doubles — что есть сейчас.", None)]
+                 "Дальше присылаю только новые. /top, /big, /triples и /multi — что есть сейчас.", None)]
     messages: list[Message] = []
-    good_doubles = [d for d in result.new_doubles if is_good_group(d)]
-    best_doubles = sorted(good_doubles, key=group_per_hour, reverse=True)
-    for d in groups_in_window(best_doubles[:DOUBLES_LIMIT * 4], window)[:DOUBLES_LIMIT]:
-        messages.append((group_text(d), group_keyboard(d)))
+    good_groups = [g for g in result.new_groups if is_good_group(g)]
+    best_groups = sorted(good_groups, key=group_per_hour, reverse=True)
+    for g in groups_in_window(best_groups[:GROUPS_LIMIT * 4], window)[:GROUPS_LIMIT]:
+        messages.append((group_text(g), group_keyboard(g)))
     fresh = [t for t in result.fresh if in_window(t, window)]
     big = by_time([t for t in fresh if is_big(t)])
     if big:

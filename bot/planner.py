@@ -24,6 +24,14 @@ def _dt(s: str) -> datetime:
 
 
 @dataclass(frozen=True)
+class Stop:
+    """Где и когда водитель освобождается / должен быть."""
+
+    point: Point
+    at: datetime
+
+
+@dataclass(frozen=True)
 class Block:
     trips: tuple[Trip, ...]
     start_at: datetime  # первый pickup
@@ -109,8 +117,12 @@ def plan_route(
     trips: list[Trip],
     window: TimeWindow,
     exclude: frozenset[int] | set[int] = frozenset(),
+    until: Stop | None = None,
 ) -> Plan:
-    """Жадная цепочка блоков с pickup внутри окна, начиная из точки start в момент start_at."""
+    """Жадная цепочка блоков с pickup внутри окна, начиная из точки start в момент start_at.
+
+    until — следующий назначенный трип: после каждого блока водитель должен успеть к нему.
+    """
     pool = [t for t in trips if t.id not in exclude and window.contains(t)]
     blocks = build_blocks(pool)
     plan = Plan()
@@ -128,6 +140,10 @@ def plan_route(
             wait = max(0.0, (b.start_at - arrive).total_seconds() / 60)
             if wait > MAX_WAIT_MINUTES:
                 continue
+            if until is not None:
+                back = drive_minutes(b.end, until.point, b.end_at)
+                if b.end_at + timedelta(minutes=back) > until.at + timedelta(minutes=LATE_SLACK_MINUTES):
+                    continue
             busy = deadhead + wait + b.minutes
             value = b.pay / max(busy, 1)
             if best is None or value > best[0]:

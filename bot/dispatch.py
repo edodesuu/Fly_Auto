@@ -5,10 +5,11 @@ from datetime import datetime
 from html import escape
 
 from bot.asm import Assignment, AsmClient, DriverLocation
-from bot.fixer import Stop, Swap, suggest_swaps
+from bot.finder import Gap, find_in_gaps
+from bot.fixer import Swap, suggest_swaps, trip_end
 from bot.formatting import trip_line
 from bot.models import Point, Trip
-from bot.planner import Plan, plan_route
+from bot.planner import Plan, Stop, plan_route
 from bot.rules import DAY_TARGET
 from bot.scanner import NY, Scanner
 from bot.scoring import maps_link
@@ -77,16 +78,10 @@ class FixReport:
     unknown: list[str]  # назначенные трипы, которых нет в данных sentry
 
 
-async def build_fix(
-    driver: DriverLocation,
-    window: TimeWindow,
-    scanner: Scanner,
-    asm: AsmClient,
-    provider_id: int,
-    reserved: set[int],
-) -> FixReport:
-    """Расписание водителя от трипа в пути и замены из биржи для трипов в окне."""
-    now = now_ny()
+async def driver_schedule(
+    driver: DriverLocation, scanner: Scanner, asm: AsmClient, provider_id: int, now: datetime
+) -> tuple[Trip | None, list[Trip], list[str]]:
+    """Трип в пути (PU), остальные активные трипы водителя по времени и трипы без данных sentry."""
     mine = [a for a in await asm.assignments(now.date()) if a.driver_id == driver.driver_id and a.active]
     own = {t.trip_id: t for t in await scanner.own_trips(provider_id)}
     # Цена у трипов компании в sentry не приходит — берём Route Cost из ASM.
@@ -98,11 +93,31 @@ async def build_fix(
         (t for t in trips.values() if t is not anchor and (anchor is None or t.pickup_at >= anchor.pickup_at)),
         key=lambda t: t.pickup_at,
     )
+    return anchor, rest, unknown
+
+
+def schedule_origin(driver: DriverLocation, anchor: Trip | None, now: datetime) -> Stop | None:
+    """Откуда водитель стартует: конец трипа в пути, иначе текущая локация машины."""
     if anchor is not None and anchor.dropoff is not None:
-        origin = Stop(anchor.dropoff, datetime.fromisoformat(anchor.dropoff_at or anchor.pickup_at))
-    elif driver.point is not None:
-        origin = Stop(driver.point, now)
-    else:
+        return trip_end(anchor)
+    if driver.point is not None:
+        return Stop(driver.point, now)
+    return None
+
+
+async def build_fix(
+    driver: DriverLocation,
+    window: TimeWindow,
+    scanner: Scanner,
+    asm: AsmClient,
+    provider_id: int,
+    reserved: set[int],
+) -> FixReport:
+    """Расписание водителя от трипа в пути и замены из биржи для трипов в окне."""
+    now = now_ny()
+    anchor, rest, unknown = await driver_schedule(driver, scanner, asm, provider_id, now)
+    origin = schedule_origin(driver, anchor, now)
+    if origin is None:
         return FixReport(anchor, rest, [], unknown)
     swaps = suggest_swaps(rest, origin, scanner.upcoming, window, reserved)
     return FixReport(anchor, rest, swaps, unknown)
@@ -176,3 +191,65 @@ def plan_route_link(driver: DriverLocation, plan: Plan) -> str | None:
         points += [t.pickup for t in leg.block.trips] + [t.dropoff for t in leg.block.trips]
     # Google Maps принимает ограниченное число точек.
     return maps_link(*points[:10])
+
+
+@dataclass
+class FindReport:
+    anchor: Trip | None
+    gaps: list[Gap]
+    unknown: list[str]
+
+
+async def build_find(
+    driver: DriverLocation,
+    window: TimeWindow,
+    scanner: Scanner,
+    asm: AsmClient,
+    provider_id: int,
+    reserved: set[int],
+) -> FindReport:
+    """Трипы биржи в свободные промежутки водителя: от локации/трипа в пути и от DO назначенных."""
+    now = now_ny()
+    anchor, rest, unknown = await driver_schedule(driver, scanner, asm, provider_id, now)
+    origin = schedule_origin(driver, anchor, now)
+    if origin is None:
+        return FindReport(anchor, [], unknown)
+    gaps = find_in_gaps(origin, anchor, rest, scanner.upcoming, window, reserved, plan_start(window, now))
+    return FindReport(anchor, gaps, unknown)
+
+
+def _gap_title(gap: Gap) -> str:
+    start = f"{gap.start.at:%H:%M}"
+    if gap.after is None:
+        frm = f"от текущей локации ({start})"
+    else:
+        frm = f"после DO {escape(gap.after.trip_id)} (~{start})"
+    to = f"до PU {escape(gap.until.trip_id)} в {gap.until.pickup_at[11:16]}" if gap.until else "и дальше"
+    return f"🕳 <b>{frm} {to}</b>"
+
+
+def find_text(driver: DriverLocation, window: TimeWindow, report: FindReport) -> str:
+    head = f"🔎 <b>Что взять {escape(driver.name)}</b> ({escape(driver.vehicle)}) ⏰ {window}"
+    parts = [head]
+    if report.anchor is not None:
+        parts.append("🚕 Сейчас в пути: " + trip_line(report.anchor))
+    if not report.gaps:
+        parts.append("У водителя нет локации в ASM и трипа в пути — не от чего искать."
+                     if report.anchor is None and driver.point is None
+                     else "Свободных промежутков в окне нет.")
+    for gap in report.gaps:
+        lines = [_gap_title(gap)]
+        if not gap.plan.legs:
+            lines.append("   ничего подходящего на бирже")
+        for leg in gap.plan.legs:
+            n = len(leg.block.trips)
+            label = GROUP_LABEL.get(n, f"🔗 МУЛЬТИ ×{n} ")
+            wait = f", ожидание {round(leg.wait_minutes)} мин" if leg.wait_minutes >= 5 else ""
+            lines.append(f"• {label}${leg.block.pay:.2f} · порожняком ~{round(leg.deadhead_minutes)} мин{wait}")
+            lines += ["   " + trip_line(t) for t in leg.block.trips]
+        if gap.plan.legs:
+            lines.append(f"   итого ${gap.plan.pay:.2f} · ${gap.plan.per_hour:.0f}/ч")
+        parts.append("\n".join(lines))
+    if report.unknown:
+        parts.append("Нет данных в sentry (не учтены): " + ", ".join(escape(x) for x in report.unknown))
+    return "\n\n".join(parts)

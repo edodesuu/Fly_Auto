@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from bot.counties import ANY, matches
 from bot.models import Trip, TripGroup
 from bot.rules import is_big, is_good, rank_key
-from bot.scoring import find_doubles, find_groups
+from bot.scoring import find_groups
 from bot.sentry import SentryClient
 from bot.timefilter import TimeWindow, by_time, in_window
 
@@ -21,7 +21,7 @@ class ScanResult:
     total: int
     upcoming: list[Trip]
     fresh: list[Trip]
-    new_doubles: list[TripGroup]
+    new_groups: list[TripGroup]  # новые триплы и мульти (3+ трипа)
     first_run: bool
 
 
@@ -56,15 +56,15 @@ class Scanner:
         fresh = [t for t in upcoming if t.id not in self.seen]
         self.seen.update(t.id for t in fresh)
         fresh_ids = {t.id for t in fresh}
-        new_doubles = [
-            d for d in find_doubles(upcoming)
-            if any(t.id in fresh_ids for t in d.trips)
+        new_groups = [
+            g for g in find_groups(upcoming, 3)
+            if any(t.id in fresh_ids for t in g.trips)
         ]
         first_run = self.scans == 0
         self.upcoming = upcoming
         self.last_scan_at = now
         self.scans += 1
-        return ScanResult(len(trips), upcoming, fresh, new_doubles, first_run)
+        return ScanResult(len(trips), upcoming, fresh, new_groups, first_run)
 
     def top_good(
         self, n: int, pickup: str = ANY, dropoff: str = ANY, window: TimeWindow | None = None
