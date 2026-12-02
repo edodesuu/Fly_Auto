@@ -1,57 +1,42 @@
-"""/find: какие трипы биржи взять водителю в свободное время его расписания.
+"""/find: что водитель может взять прямо сейчас, оттуда, где он есть.
 
-Свободное время — промежутки: от текущей точки (локация машины или DO трипа в пути) до pickup
-следующего назначенного трипа, между назначенными трипами и после DO последнего. В каждый
-промежуток планировщик подбирает цепочку блоков, после которой водитель успевает
-к следующему назначенному трипу. Один трип биржи предлагается только в один промежуток.
+Точка и момент старта — локация машины «сейчас» или, если водитель на трипе (OR/PU), DO этого
+трипа в момент его окончания. Кандидаты — блоки биржи (одиночные и группы) с первым pickup
+в ближайшие FIND_HORIZON_MINUTES от момента старта, до которых водитель успевает доехать и после
+которых успевает к следующему назначенному трипу. Ранжирование — по $ за минуту занятости.
 """
 
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from bot.fixer import trip_end, trip_start
+from bot.planner import LATE_SLACK_MINUTES, Leg, Stop, build_blocks, reach
 from bot.models import Trip
-from bot.planner import Plan, Stop, plan_route
-from bot.timefilter import TimeWindow
 
-MIN_GAP_MINUTES = 30  # в окно короче не влезет ни один трип с подъездом
-
-
-@dataclass
-class Gap:
-    """Свободный промежуток расписания и план на него."""
-
-    start: Stop
-    after: Trip | None  # назначенный трип, после DO которого промежуток; None — от локации
-    until: Trip | None  # следующий назначенный трип; None — дальше свободно
-    plan: Plan
+FIND_HORIZON_MINUTES = 60
+FIND_LIMIT = 5
 
 
-def find_in_gaps(
+def find_now(
     origin: Stop,
-    after: Trip | None,
-    booked: list[Trip],
+    until: Stop | None,
     market: list[Trip],
-    window: TimeWindow,
     reserved: set[int],
-    start_at: datetime,
-) -> list[Gap]:
-    """Планы на все промежутки расписания booked (по времени) начиная с origin.
-
-    start_at — не раньше этого момента (начало окна или «сейчас»).
-    """
-    gaps: list[Gap] = []
-    taken = set(reserved)
-    here = Stop(origin.point, max(origin.at, start_at))
-    prev = after
-    for t in [x for x in booked if x.pickup and x.dropoff] + [None]:
-        until = trip_start(t) if t is not None else None
-        if until is None or until.at - here.at >= timedelta(minutes=MIN_GAP_MINUTES):
-            plan = plan_route(here.point, here.at, market, window, taken, until)
-            taken |= plan.trip_ids
-            gaps.append(Gap(here, prev, t, plan))
-        if t is not None:
-            end = trip_end(t)
-            here = Stop(end.point, max(end.at, here.at))
-            prev = t
-    return gaps
+    horizon: float = FIND_HORIZON_MINUTES,
+    limit: int = FIND_LIMIT,
+) -> list[Leg]:
+    """Лучшие непересекающиеся варианты «взять сейчас» из origin, по $/мин занятости."""
+    lo = (origin.at - timedelta(minutes=LATE_SLACK_MINUTES)).strftime("%Y-%m-%d %H:%M:%S")
+    hi = (origin.at + timedelta(minutes=horizon)).strftime("%Y-%m-%d %H:%M:%S")
+    pool = [t for t in market if t.id not in reserved and lo <= t.pickup_at <= hi]
+    legs = [leg for b in build_blocks(pool) if (leg := reach(origin.point, origin.at, b, until))]
+    legs.sort(key=lambda leg: leg.per_minute, reverse=True)
+    chosen: list[Leg] = []
+    used: set[int] = set()
+    for leg in legs:
+        ids = {t.id for t in leg.block.trips}
+        if ids & used:
+            continue
+        chosen.append(leg)
+        used |= ids
+        if len(chosen) >= limit:
+            break
+    return chosen

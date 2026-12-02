@@ -23,6 +23,7 @@ from typing import Any
 import oracledb
 
 from bot.models import Point
+from bot.timefilter import TimeWindow
 
 log = logging.getLogger(__name__)
 
@@ -32,9 +33,12 @@ CACHE_SECONDS = 60
 GET_CARS = "MTF.PK_CARS.GETCARSLIST"
 GET_DRIVERS = "MTF.PK_DRIVERS.GETDRIVERSLIST"
 GET_ROUTES = "MTF.PK_ROUTES.GETROUTESONDATE"
-ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS, GET_ROUTES})
+# Часы работы водителей компании на день недели даты (START_TIME_1/END_TIME_1…), ~70 строк.
+GET_WORKING_TIME = "MTF.PK_DRIVERS.GETDRIVERSWORKINGTIME"
+ALLOWED_GETTERS = frozenset({GET_CARS, GET_DRIVERS, GET_ROUTES, GET_WORKING_TIME})
 DONE_ROUTE_STATUS = "DO"  # высажен
 PICKED_UP_STATUS = "PU"  # пассажир в машине
+ON_ROUTE_STATUS = "OR"  # водитель едет к пассажиру
 ACTIVE_STATUS = "A"
 
 
@@ -83,6 +87,16 @@ class Assignment:
     def picked_up(self) -> bool:
         return self.route_status == PICKED_UP_STATUS
 
+    @property
+    def on_trip(self) -> bool:
+        """Трип уже идёт: водитель едет к пассажиру (OR) или везёт его (PU)."""
+        return self.active and self.route_status in (PICKED_UP_STATUS, ON_ROUTE_STATUS)
+
+    @property
+    def done(self) -> bool:
+        """Выполнен: высажен и не отменён."""
+        return not self.canceled and not self.active
+
 
 def read_asm_config(path: Path = ASM_CONFIG) -> AsmConnection:
     """Параметры подключения из ASM.exe.Config (первый сервер)."""
@@ -108,6 +122,7 @@ class AsmClient:
         self._cache_at = 0.0
         self._company_ids: set[int] = set()
         self._routes: dict[tuple[date, int], tuple[float, list[Assignment]]] = {}
+        self._shifts: dict[date, tuple[float, dict[str, TimeWindow]]] = {}
         self._lock = asyncio.Lock()
 
     def _connect(self) -> oracledb.Connection:
@@ -170,6 +185,15 @@ class AsmClient:
             result += cached[1]
         return result
 
+    async def shifts(self, day: date) -> dict[str, TimeWindow]:
+        """Часы смены водителей (ID → окно) на день; не чаще раза в CACHE_SECONDS."""
+        cached = self._shifts.get(day)
+        if cached is None or time.monotonic() - cached[0] >= CACHE_SECONDS:
+            rows = await self.call(GET_WORKING_TIME, [datetime.combine(day, datetime.min.time())])
+            cached = (time.monotonic(), parse_shifts(rows))
+            self._shifts[day] = cached
+        return cached[1]
+
     def close(self) -> None:
         if self._connection is not None:
             self._connection.close()
@@ -222,3 +246,23 @@ def find_driver(drivers: list[DriverLocation], query: str) -> list[DriverLocatio
     """Водители, у которых имя или фамилия начинается с query (без учёта регистра)."""
     q = query.strip().lower()
     return [d for d in drivers if any(part.startswith(q) for part in re.split(r"[\s,]+", d.name.lower()))]
+
+
+def _shift_part(start: Any, end: Any) -> tuple[str, str] | None:
+    """Интервал «HH:MM»–«HH:MM»; пустой и 00:00–00:00 — нет интервала."""
+    if not start or not end or (start == end == "00:00"):
+        return None
+    return str(start)[:5], str(end)[:5]
+
+
+def parse_shifts(rows: list[dict[str, Any]]) -> dict[str, TimeWindow]:
+    """Строки GETDRIVERSWORKINGTIME → окно смены водителя (два интервала дня — от начала первого
+    до конца последнего). Водителей без часов на этот день нет в результате."""
+    result: dict[str, TimeWindow] = {}
+    for r in rows:
+        parts = [p for p in (_shift_part(r.get("START_TIME_1"), r.get("END_TIME_1")),
+                             _shift_part(r.get("START_TIME_2"), r.get("END_TIME_2"))) if p]
+        if r.get("DRIVER_ID") is None or not parts:
+            continue
+        result[str(r["DRIVER_ID"])] = TimeWindow(parts[0][0], parts[-1][1])
+    return result

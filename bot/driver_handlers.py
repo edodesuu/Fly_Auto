@@ -1,20 +1,26 @@
-"""Команды /driver, /find, /fix, /drivers, /driver_off — план трипов под водителя из ASM."""
+"""Команды /driver, /find, /fix, /calc, /reimagine, /drivers, /driver_off — план трипов под водителя из ASM."""
+
+import logging
 
 from aiogram import Bot, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.asm import AsmClient, DriverLocation, find_driver
-from bot.dispatch import build_find, build_fix, find_text, fix_text, plan_for, plan_route_link, plan_text
+from bot.day import build_calc, build_find, build_reimagine, calc_text, find_text, reimagine_text
+from bot.dispatch import build_fix, fix_text, now_ny, plan_for, plan_route_link, plan_text
 from bot.formatting import chunk_lines
 from bot.scanner import Scanner
 from bot.state import BotState, DriverWatch
 from bot.timefilter import TimeWindow, split_window
 
+log = logging.getLogger(__name__)
 router = Router()
 
 DEFAULT_WINDOW = TimeWindow("00:00", "23:59")
-FIND_USAGE = "Формат: /find &lt;имя или фамилия&gt; [время], напр. /find Kozim 8-14"
+FIND_USAGE = "Формат: /find &lt;имя или фамилия&gt;, напр. /find Kozim"
+CALC_USAGE = "Формат: /calc &lt;имя или фамилия&gt; [смена], напр. /calc Kozim"
+REIMAGINE_USAGE = "Формат: /reimagine &lt;имя или фамилия&gt; [время], напр. /reimagine Kozim"
 FIX_USAGE = "Формат: /fix &lt;имя или фамилия&gt; [время], напр. /fix Kozim 10-14"
 USAGE = "Формат: /driver &lt;имя или фамилия&gt; [время], напр. /driver Kozim 8-12"
 
@@ -37,7 +43,10 @@ async def send_plan(bot: Bot, driver: DriverLocation, watch: DriverWatch, title:
 async def _resolve_driver(
     message: Message, args: str | None, asm: AsmClient | None, usage: str
 ) -> tuple[DriverLocation, TimeWindow] | None:
-    """Разбирает «имя [время]» и находит одного водителя в ASM; иначе отвечает и возвращает None."""
+    """Разбирает «имя [время]» и находит одного водителя в ASM; иначе отвечает и возвращает None.
+
+    Окно — из команды, иначе смена водителя в ASM, иначе весь день.
+    """
     if asm is None:
         await message.answer("ASM не подключён: нет ASM_DB_PASSWORD в .env.")
         return None
@@ -57,7 +66,14 @@ async def _resolve_driver(
         names = "\n".join(f"• {d.name} ({d.vehicle})" for d in found[:15])
         await message.answer(f"Нашлось несколько, уточни:\n{names}")
         return None
-    return found[0], window or DEFAULT_WINDOW
+    driver = found[0]
+    if window is None:
+        # Без окна в команде — смена водителя из ASM на сегодня.
+        try:
+            window = (await asm.shifts(now_ny().date())).get(driver.driver_id)
+        except Exception as e:  # noqa: BLE001 — без смены работаем на весь день
+            log.warning("Смены ASM не прочитались: %s", e)
+    return driver, window or DEFAULT_WINDOW
 
 
 @router.message(Command("driver"))
@@ -98,6 +114,11 @@ async def fix_cmd(
         await message.answer(text, disable_web_page_preview=True)
 
 
+async def _reply(message: Message, text: str) -> None:
+    for chunk in chunk_lines("", text.split("\n")):
+        await message.answer(chunk, disable_web_page_preview=True)
+
+
 @router.message(Command("find"))
 async def find_cmd(
     message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState,
@@ -106,15 +127,49 @@ async def find_cmd(
     resolved = await _resolve_driver(message, command.args, asm, FIND_USAGE)
     if resolved is None or asm is None:
         return
-    driver, window = resolved
+    driver, _window = resolved
     try:
-        report = await build_find(driver, window, scanner, asm, provider_id,
+        report = await build_find(driver, scanner, asm, provider_id,
                                   bot_state.reserved_trip_ids(except_driver=driver.driver_id))
     except Exception as e:  # noqa: BLE001 — показать причину диспетчеру
         await message.answer(f"Не смог подобрать трипы: {e}")
         return
-    for text in chunk_lines("", find_text(driver, window, report).split("\n")):
-        await message.answer(text, disable_web_page_preview=True)
+    await _reply(message, find_text(driver, report))
+
+
+@router.message(Command("calc"))
+async def calc_cmd(
+    message: Message, command: CommandObject, scanner: Scanner, asm: AsmClient | None, provider_id: int,
+) -> None:
+    resolved = await _resolve_driver(message, command.args, asm, CALC_USAGE)
+    if resolved is None or asm is None:
+        return
+    driver, window = resolved
+    shift = None if window == DEFAULT_WINDOW else window
+    try:
+        income = await build_calc(driver, scanner, asm, provider_id, shift)
+    except Exception as e:  # noqa: BLE001 — показать причину диспетчеру
+        await message.answer(f"Не смог посчитать доход: {e}")
+        return
+    await _reply(message, calc_text(driver, shift, income))
+
+
+@router.message(Command("reimagine"))
+async def reimagine_cmd(
+    message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState,
+    asm: AsmClient | None, provider_id: int,
+) -> None:
+    resolved = await _resolve_driver(message, command.args, asm, REIMAGINE_USAGE)
+    if resolved is None or asm is None:
+        return
+    driver, window = resolved
+    try:
+        report = await build_reimagine(driver, window, scanner, asm, provider_id,
+                                       bot_state.reserved_trip_ids(except_driver=driver.driver_id))
+    except Exception as e:  # noqa: BLE001 — показать причину диспетчеру
+        await message.answer(f"Не смог перестроить расписание: {e}")
+        return
+    await _reply(message, reimagine_text(driver, window, report))
 
 
 @router.message(Command("drivers"))

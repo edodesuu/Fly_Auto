@@ -74,6 +74,32 @@ class Leg:
     deadhead_minutes: float  # порожний пробег до первого pickup
     wait_minutes: float
 
+    @property
+    def busy_minutes(self) -> float:
+        """Порожняк + ожидание + сам блок."""
+        return self.deadhead_minutes + self.wait_minutes + self.block.minutes
+
+    @property
+    def per_minute(self) -> float:
+        return self.block.pay / max(self.busy_minutes, 1)
+
+
+def reach(here: Point, now: datetime, b: Block, until: Stop | None = None) -> Leg | None:
+    """Блок, взятый из точки here в момент now, или None — не успеть, слишком долго ждать
+    или после блока не успеть к следующему назначенному трипу until."""
+    deadhead = drive_minutes(here, b.start, now)
+    arrive = now + timedelta(minutes=deadhead)
+    if arrive > b.start_at + timedelta(minutes=LATE_SLACK_MINUTES):
+        return None
+    wait = max(0.0, (b.start_at - arrive).total_seconds() / 60)
+    if wait > MAX_WAIT_MINUTES:
+        return None
+    if until is not None:
+        back = drive_minutes(b.end, until.point, b.end_at)
+        if b.end_at + timedelta(minutes=back) > until.at + timedelta(minutes=LATE_SLACK_MINUTES):
+            return None
+    return Leg(b, deadhead, wait)
+
 
 @dataclass
 class Plan:
@@ -91,7 +117,7 @@ class Plan:
     @property
     def busy_minutes(self) -> float:
         """Порожняк + ожидание + блоки — вся занятость водителя по плану."""
-        return sum(leg.deadhead_minutes + leg.wait_minutes + leg.block.minutes for leg in self.legs)
+        return sum(leg.busy_minutes for leg in self.legs)
 
     @property
     def per_hour(self) -> float:
@@ -129,28 +155,16 @@ def plan_route(
     used: set[int] = set()
     here, now = start, start_at
     while True:
-        best: tuple[float, Leg] | None = None
+        best: Leg | None = None
         for b in blocks:
             if any(t.id in used for t in b.trips):
                 continue
-            deadhead = drive_minutes(here, b.start, now)
-            arrive = now + timedelta(minutes=deadhead)
-            if arrive > b.start_at + timedelta(minutes=LATE_SLACK_MINUTES):
-                continue
-            wait = max(0.0, (b.start_at - arrive).total_seconds() / 60)
-            if wait > MAX_WAIT_MINUTES:
-                continue
-            if until is not None:
-                back = drive_minutes(b.end, until.point, b.end_at)
-                if b.end_at + timedelta(minutes=back) > until.at + timedelta(minutes=LATE_SLACK_MINUTES):
-                    continue
-            busy = deadhead + wait + b.minutes
-            value = b.pay / max(busy, 1)
-            if best is None or value > best[0]:
-                best = (value, Leg(b, deadhead, wait))
+            leg = reach(here, now, b, until)
+            if leg is not None and (best is None or leg.per_minute > best.per_minute):
+                best = leg
         if best is None:
             return plan
-        leg = best[1]
+        leg = best
         plan.legs.append(leg)
         used.update(t.id for t in leg.block.trips)
         here, now = leg.block.end, max(leg.block.end_at, now)
