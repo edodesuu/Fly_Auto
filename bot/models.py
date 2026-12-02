@@ -41,6 +41,12 @@ class Trip:
         minutes = delta.total_seconds() / 60
         return minutes if minutes > 0 else None
 
+    @property
+    def wheelchair(self) -> bool:
+        """Нужна машина с подъёмником: WAV, ABWC (Ambulette Wheelchair) и т.п."""
+        code = self.service_level.upper()
+        return code.startswith("WAV") or "WC" in code or "WHEEL" in code
+
 
 @dataclass(frozen=True)
 class TripGroup:

@@ -23,8 +23,13 @@ def trip_line(t: Trip) -> str:
     return (
         f'<a href="{maps_link(t.pickup, t.dropoff)}">{escape(t.trip_id)}</a> '
         f"<b>{times}</b> {escape(t.pickup_county)} → {escape(t.dropoff_county)} · "
-        f"{t.mileage:.1f} mi · ~{round(ride_minutes(t))} мин · <b>${t.pay:.2f}</b> · {mark}${hourly:.0f}/ч"
+        f"{t.mileage:.1f} mi · ~{round(ride_minutes(t))} мин · 👥{t.passengers}{_wheelchair(t)} · "
+        f"<b>${t.pay:.2f}</b> · {mark}${hourly:.0f}/ч"
     )
+
+
+def _wheelchair(t: Trip) -> str:
+    return f" · ♿ <b>{escape(t.service_level)}</b>" if t.wheelchair else ""
 
 
 def trip_card(t: Trip) -> str:
@@ -33,7 +38,7 @@ def trip_card(t: Trip) -> str:
         f"{trip_line(t)}\n"
         f"   📍 {escape(t.pickup_address)}\n"
         f"   🏁 {escape(t.dropoff_address)}\n"
-        f"   👥 {t.passengers} · {escape(t.service_level)}"
+        f"   🧾 {escape(t.service_level)}"
     )
 
 
