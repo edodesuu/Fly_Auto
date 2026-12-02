@@ -1,6 +1,6 @@
 """/calc, /find, /reimagine — день водителя: доход к концу смены, «взять сейчас», новое расписание."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from html import escape
 
@@ -134,10 +134,21 @@ class ReimagineReport:
     origin: Stop | None
     booked: list[Trip]  # назначенные трипы после текущего
     plan: Plan
+    income: DayIncome = field(default_factory=lambda: DayIncome([], [], [], []))  # доход дня сейчас
 
     @property
     def dropped(self) -> list[Trip]:
         return [t for t in self.booked if t.id not in self.plan.trip_ids]
+
+    @property
+    def current_total(self) -> float:
+        """Доход за день при нынешнем расписании (как /calc)."""
+        return self.income.total
+
+    @property
+    def new_total(self) -> float:
+        """Доход за день с новым расписанием: выполнено + текущий трип + новый план."""
+        return sum(a.cost for a in self.income.done + self.income.current) + self.plan.pay
 
 
 def reimagine(origin: Stop, booked: list[Trip], market: list[Trip], window: TimeWindow,
@@ -153,11 +164,13 @@ async def build_reimagine(
 ) -> ReimagineReport:
     now = now_ny()
     anchor, rest, _unknown = await driver_schedule(driver, scanner, asm, provider_id, now)
+    income = await build_calc(driver, scanner, asm, provider_id, window)
     origin = trip_end(anchor) if anchor is not None and anchor.dropoff else schedule_origin(driver, None, now)
     if origin is None:
-        return ReimagineReport(anchor, None, rest, Plan())
+        return ReimagineReport(anchor, None, rest, Plan(), income)
     origin = Stop(origin.point, max(origin.at, plan_start(window, now)))
-    return ReimagineReport(anchor, origin, rest, reimagine(origin, rest, scanner.upcoming, window, reserved))
+    plan = reimagine(origin, rest, scanner.upcoming, window, reserved)
+    return ReimagineReport(anchor, origin, rest, plan, income)
 
 
 def reimagine_text(driver: DriverLocation, window: TimeWindow, report: ReimagineReport) -> str:
@@ -170,8 +183,13 @@ def reimagine_text(driver: DriverLocation, window: TimeWindow, report: Reimagine
         return f"{head}\n\nУ водителя нет локации в ASM и трипа в пути — не от чего строить."
     old_pay = sum(t.pay for t in report.booked if window.contains(t))
     plan = report.plan
+    gain = report.new_total - report.current_total
+    verdict = "✅ выгоднее" if gain > 0 else "⚠️ не выгоднее — лучше оставить как есть"
     parts = [head, (
-        f"Было назначено: ${old_pay:.2f} · новое: <b>${plan.pay:.2f}</b>, трипов {len(plan.trip_ids)} · "
+        f"💵 <b>Доход за день</b> (выполнено + в пути + впереди в окне):\n"
+        f"   сейчас: ${report.current_total:.2f}\n"
+        f"   с новым расписанием: <b>${report.new_total:.2f}</b> ({gain:+.2f}) {verdict}\n"
+        f"Остаток дня: было назначено ${old_pay:.2f} → новое ${plan.pay:.2f}, трипов {len(plan.trip_ids)} · "
         f"<b>${plan.per_hour:.0f}/ч</b>"
     )]
     booked_ids = {t.id for t in report.booked}

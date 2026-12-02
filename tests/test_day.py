@@ -48,3 +48,15 @@ def test_reimagine_drops_bad_booked_trip_for_better_market() -> None:
     market = trip(11, "08:30", "09:00", NEAR_HOME, QUEENS, 35)
     plan = reimagine(origin, [booked_bad], [market], TimeWindow("08:00", "12:00"), {1})
     assert 11 in plan.trip_ids and 1 not in plan.trip_ids
+
+
+def test_reimagine_totals_compare_current_day_and_new_plan() -> None:
+    from bot.day import DayIncome, ReimagineReport
+    from bot.planner import Block, Leg, Plan
+    income = DayIncome([Assignment("D", "7", "DO", False, cost=100)], [Assignment("P", "7", "PU", True, cost=20)],
+                       [Assignment("A", "7", "DR", True, cost=40)], [])
+    market = trip(11, "08:30", "09:00", NEAR_HOME, QUEENS, 70)
+    plan = Plan([Leg(Block.of((market,)), 5, 0)])
+    report = ReimagineReport(None, Stop(HOME, datetime(2026, 11, 30, 8, 0)), [], plan, income)
+    assert report.current_total == 160
+    assert report.new_total == 190
