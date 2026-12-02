@@ -28,6 +28,8 @@ EXPAND = ",".join([
 
 # sentry допускает одну сессию на аккаунт; чаще перезаходить — выбивать браузер диспетчера.
 RELOGIN_COOLDOWN_SECONDS = 120
+# После captcha sentry не пустит логином/паролем; частые попытки только продлевают блок.
+CAPTCHA_PAUSE_SECONDS = 15 * 60
 AUTH_STATUSES = frozenset({401, 403, 419, 440})
 
 
@@ -58,6 +60,10 @@ class UnauthorizedError(SentryError):
     """Токен сессии отклонён (401)."""
 
 
+class CaptchaRequiredError(SentryError):
+    """sentry требует captcha при входе — нужен токен из браузера (/token)."""
+
+
 class SessionTakenError(UnauthorizedError):
     """Сессию выбил вход тем же логином в другом месте (браузер диспетчера)."""
 
@@ -70,6 +76,7 @@ class SentryClient:
         self._password = password
         self._token = token
         self._last_login = 0.0
+        self._captcha_until = 0.0
         # Без cookie: старый PHPSESSID из прошлой сессии ломает запросы с новым токеном.
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=120), cookie_jar=aiohttp.DummyCookieJar()
@@ -82,6 +89,10 @@ class SentryClient:
         """csrf-token → start-session; токен приходит в cookie."""
         if not (self._login and self._password):
             raise UnauthorizedError("нет SENTRY_LOGIN/SENTRY_PASSWORD для входа")
+        if time.monotonic() < self._captcha_until:
+            left = (self._captcha_until - time.monotonic()) / 60
+            raise CaptchaRequiredError(f"sentry требует captcha; следующая попытка входа через {left:.0f} мин "
+                                       "или пришли токен из браузера: /token")
         jar = aiohttp.CookieJar()
         async with aiohttp.ClientSession(cookie_jar=jar, timeout=self._session.timeout) as s:
             async with s.get(f"{ORIGIN}/auth/csrf-token") as r:
@@ -92,13 +103,26 @@ class SentryClient:
                 headers={"X-Requested-With": "XMLHttpRequest"},
             ) as r:
                 if r.status != 200:
-                    raise SentryError(f"вход не удался: {r.status} {(await r.text())[:200]}")
+                    text = await r.text()
+                    if "captcha_required" in text:
+                        self._captcha_until = time.monotonic() + CAPTCHA_PAUSE_SECONDS
+                        raise CaptchaRequiredError(
+                            "sentry требует captcha при входе: войди в sentry в браузере и пришли токен "
+                            f"/token (cookie {TOKEN_COOKIE}); сам пробую снова через "
+                            f"{CAPTCHA_PAUSE_SECONDS // 60} мин")
+                    raise SentryError(f"вход не удался: {r.status} {text[:200]}")
                 cookie = r.cookies.get(TOKEN_COOKIE)
         if cookie is None:
             raise SentryError(f"sentry не выдал cookie {TOKEN_COOKIE}")
         self._token = unquote(cookie.value)
         self._last_login = time.monotonic()
         log.info("Вошёл в sentry, получен новый токен")
+
+    def set_token(self, token: str) -> None:
+        """Токен сессии, полученный вручную из браузера (обход входа с captcha)."""
+        self._token = unquote(token.strip())
+        self._last_login = time.monotonic()
+        self._captcha_until = 0.0
 
     async def get_json(self, path: str, params: dict[str, str]) -> Any:
         if self._token is None:

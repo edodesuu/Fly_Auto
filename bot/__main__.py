@@ -12,9 +12,9 @@ from bot.asm import AsmClient, read_asm_config
 from bot.driver_handlers import router as driver_router
 from bot.config import Settings, load_settings
 from bot.handlers import COMMANDS, router
-from bot.notifier import notify_market, replan_watches, watch_cancellations
+from bot.notifier import broadcast, notify_market, replan_watches, watch_cancellations
 from bot.scanner import Scanner
-from bot.sentry import SentryClient, SessionTakenError
+from bot.sentry import CaptchaRequiredError, SentryClient, SessionTakenError
 from bot.state import BotState
 
 log = logging.getLogger("bot")
@@ -27,11 +27,19 @@ async def scan_loop(
         try:
             result = await scanner.scan()
             state.last_error = None
-            log.info("Скан: на бирже %d, новых %d, даблов %d",
+            state.captcha_notified = False
+            log.info("Скан: на бирже %d, новых %d, триплов/мульти %d",
                      result.total, len(result.fresh), len(result.new_groups))
             await notify_market(bot, set(settings.allowed_user_ids), state, result)
             await replan_watches(bot, scanner, state, asm, settings.sentry_provider_id)
             await watch_cancellations(bot, set(settings.allowed_user_ids), state, asm)
+        except CaptchaRequiredError as e:
+            state.last_error = str(e)
+            log.warning("Sentry: %s", e)
+            if not state.captcha_notified:
+                state.captcha_notified = True
+                alert = [(f"⚠️ {e}", None)]
+                await broadcast(bot, set(settings.allowed_user_ids), lambda _chat: alert)
         except SessionTakenError as e:
             state.last_error = str(e)
             log.warning("Sentry: %s", e)

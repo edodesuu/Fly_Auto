@@ -43,7 +43,7 @@ Python 3.14 + aiogram 3, окружение `.venv` (`python -m venv .venv`, `pi
 ## API sentry
 
 - **Одна сессия на аккаунт**: новый вход тем же логином сразу убивает прежний токен. Бот и браузер диспетчера под одним логином выбивают друг друга (`RELOGIN_COOLDOWN_SECONDS` гасит перезаходы по кругу). **Любой живой вход при отладке выбивает запущенного бота** — не логиниться в sentry без нужды.
-- Вход: `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, дальше `Authorization: Basic <токен>` + `X-Requested-With: XMLHttpRequest`. Captcha/MFA не поддержаны.
+- Вход: `GET /auth/csrf-token` → `POST /auth/start-session` {username,password} → токен в cookie `Ambulette-Rest-Authorization`, дальше `Authorization: Basic <токен>` + `X-Requested-With: XMLHttpRequest`. Captcha/MFA бот не проходит: при `captcha_required` 15 мин не пробует входить, шлёт предупреждение, токен из браузера (cookie `Ambulette-Rest-Authorization`) принимает команда `/token` — тогда бот и браузер работают в одной сессии.
 - Биржа: `GET /rest/marketplace/trips.json` (`date_min`, `date_max`, `leg.mileage_min`, `leg.pick_up.location.county.name=*Kings*`…). Цена — `prices.delivery_cost`. ~700 трипов отдаются ~27 с, поэтому `page_size=1000` одним запросом.
 - Трипы компании: `GET /rest/view/transportation_provider_trips_data_active.json?transportation_provider.id=<SENTRY_PROVIDER_ID>` — цен там нет.
 - `sort` без `+`: закодированный `%2B` → 400.

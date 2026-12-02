@@ -17,6 +17,13 @@ router = Router()
 
 TOP_LIMIT = 20
 GROUPS_LIMIT = 15
+TOKEN_HELP = (
+    "Формат: /token &lt;токен&gt;\n"
+    "Войди в nemt.sentryms.com в браузере (с captcha), открой DevTools (F12) → Application → Cookies → "
+    "nemt.sentryms.com и скопируй значение <code>Ambulette-Rest-Authorization</code>. "
+    "Сообщение с токеном бот удалит. Браузер и бот будут работать в одной сессии — не выходи из sentry "
+    "кнопкой Logout, иначе токен умрёт."
+)
 TOP_HELP = (
     "Формат: /top [откуда] [куда] [время]\n"
     "Районы: bk (Kings), qn (Queens), mn (New York), bx (Bronx), si (Richmond), * — любой.\n"
@@ -62,6 +69,7 @@ HELP = (
     "/drivers — за кем слежу · /driver_off [имя] — снять (без имени — всех)\n"
     "/time 8-12 — окно времени pickup для всего: уведомлений и всех списков\n"
     "   /time 07:30-10:15 · /time 22-02 (через полночь) · /time off — снять · /time — текущее\n"
+    "/token &lt;токен&gt; — токен sentry из браузера, если вход упёрся в captcha (подробно: /token)\n"
     "/status — последний скан, число трипов, окно, ошибки\n"
     "/pause · /resume — выключить/включить уведомления\n"
     "/clear — удалить все сообщения чата, кроме самой команды (Telegram даёт удалять только моложе 48 ч)\n"
@@ -83,6 +91,7 @@ COMMANDS = [
     BotCommand(command="alerts", description="Уведомления о хороших трипах: on/off"),
     BotCommand(command="driver_off", description="Снять слежение за водителем"),
     BotCommand(command="time", description="Окно времени pickup: /time 8-12, /time off"),
+    BotCommand(command="token", description="Токен sentry из браузера (при captcha)"),
     BotCommand(command="status", description="Состояние сканера"),
     BotCommand(command="pause", description="Выключить уведомления"),
     BotCommand(command="resume", description="Включить уведомления"),
@@ -232,6 +241,21 @@ async def triples(message: Message, command: CommandObject, scanner: Scanner, bo
 @router.message(Command("multi"))
 async def multi(message: Message, command: CommandObject, scanner: Scanner, bot_state: BotState) -> None:
     await _send_groups(message, command, scanner, bot_state, 3, None, "Мульти (3+)")
+
+
+@router.message(Command("token"))
+async def token(message: Message, command: CommandObject, scanner: Scanner) -> None:
+    """Токен сессии sentry из браузера — когда вход логином упёрся в captcha."""
+    value = (command.args or "").strip()
+    if not value:
+        await message.answer(TOKEN_HELP)
+        return
+    scanner.client.set_token(value)
+    try:
+        await message.delete()  # токен — доступ к данным пациентов, в чате не оставляем
+    except TelegramBadRequest:
+        pass
+    await message.answer("🔑 Токен sentry принят, следующий скан пойдёт с ним. Проверка: /status")
 
 
 @router.message(Command("status"))

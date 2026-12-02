@@ -29,6 +29,8 @@ class BotState:
     # Статус отмены назначений ASM на прошлой проверке (trip_id → отменён); None — ещё не смотрели.
     cancel_snapshot: dict[str, bool] | None = None
     last_error: str | None = None
+    # Уже сообщили чатам, что sentry требует captcha (сбрасывается после удачного скана).
+    captcha_notified: bool = False
 
     def reserved_trip_ids(self, except_driver: str | None = None) -> set[int]:
         """Трипы, уже предложенные другим водителям, — чтобы не отдать один трип двоим."""
