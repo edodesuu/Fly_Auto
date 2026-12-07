@@ -16,14 +16,23 @@ from bot.notifier import broadcast, notify_market, replan_watches, watch_cancell
 from bot.scanner import Scanner
 from bot.sentry import CaptchaRequiredError, SentryClient, SessionTakenError
 from bot.state import BotState
+from bot.steal_handlers import router as steal_router, watch_steals
+from bot.triplink import TriplinkClient, TriplinkError
 
 log = logging.getLogger("bot")
 
 
 async def scan_loop(
-    bot: Bot, settings: Settings, scanner: Scanner, state: BotState, asm: AsmClient | None
+    bot: Bot, settings: Settings, scanner: Scanner, state: BotState, asm: AsmClient | None,
+    triplink: TriplinkClient | None,
 ) -> None:
     while True:
+        try:
+            await watch_steals(bot, state, triplink)
+        except TriplinkError as e:
+            log.warning("triplink: %s", e)
+        except Exception:  # noqa: BLE001 — сбой triplink не должен останавливать скан sentry
+            log.exception("Ошибка /steal")
         try:
             result = await scanner.scan()
             state.last_error = None
@@ -60,18 +69,27 @@ async def main() -> None:
     asm = AsmClient(read_asm_config(), settings.asm_db_password) if settings.asm_db_password else None
     if asm is None:
         log.warning("ASM_DB_PASSWORD не задан: /driver отключён")
+    triplink = None
+    if settings.triplink_token or (settings.triplink_login and settings.triplink_password):
+        triplink = TriplinkClient(settings.triplink_login, settings.triplink_password, settings.triplink_token)
+    else:
+        log.warning("TRIPAI_LOGIN/TRIPAI_PASSWD не заданы: /steal отключён")
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm, provider_id=settings.sentry_provider_id)
+    dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm, provider_id=settings.sentry_provider_id,
+                    triplink=triplink)
     dp.message.outer_middleware(AllowListMiddleware(settings.allowed_user_ids))
     dp.include_router(router)
     dp.include_router(driver_router)
+    dp.include_router(steal_router)
     await bot.set_my_commands(COMMANDS)
-    loop_task = asyncio.create_task(scan_loop(bot, settings, scanner, state, asm))
+    loop_task = asyncio.create_task(scan_loop(bot, settings, scanner, state, asm, triplink))
     try:
         await dp.start_polling(bot)
     finally:
         loop_task.cancel()
         await client.close()
+        if triplink is not None:
+            await triplink.close()
         if asm is not None:
             asm.close()
         await bot.session.close()

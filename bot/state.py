@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 
 from bot.planner import Plan
+from bot.steal import StealWatch
 from bot.timefilter import TimeWindow
 
 
@@ -28,6 +29,8 @@ class BotState:
     good_alerts: set[int] = field(default_factory=set)
     # Статус отмены назначений ASM на прошлой проверке (trip_id → отменён); None — ещё не смотрели.
     cancel_snapshot: dict[str, bool] | None = None
+    # Окна /steal по чатам: свободные трипы triplink, о которых сообщить, когда их заберут.
+    steal_watches: dict[int, StealWatch] = field(default_factory=dict)
     last_error: str | None = None
     # Уже сообщили чатам, что sentry требует captcha (сбрасывается после удачного скана).
     captcha_notified: bool = False

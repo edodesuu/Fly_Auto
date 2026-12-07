@@ -36,6 +36,7 @@ Python 3.14 + aiogram 3, окружение `.venv` (`python -m venv .venv`, `pi
 - `day.py` — `/calc` (доход за день: выполнено + в пути + впереди в смене, Route Cost из ASM), `/find` и `/reimagine` (новое расписание `plan_route` от конца трипа OR/PU, назначенные трипы — кандидаты наравне с биржей; что снять, что взять).
 - `dispatch.py` — склейка ASM + sentry + planner/fixer: `route_start` (план от DO последнего активного назначенного трипа, иначе от GPS), `build_fix`, тексты.
 - `notifier.py` — фон каждого скана: уведомления биржи (новые триплы/мульти от $70/ч, даблы — только по `/doubles`; хорошие трипы — только чатам из `/alerts on`), `replan_watches` (замена плана при уходе трипа или выигрыше ≥10%), `watch_cancellations` (новые отмены в ASM). Первая проверка после старта всегда «тихая».
+- `steal.py`, `steal_handlers.py` — `/steal [HH[:MM]]`: свободные (status AVAILABLE) трипы triplink с pickup от «сейчас» NY (или от времени) на час — PU/DO, мили, адреса, пассажир, телефон; каждый скан сверяет окно и пишет «уже забрали» о трипах, ушедших из свободных.
 - `handlers.py`, `driver_handlers.py` — команды; `__main__.py` — сборка и `scan_loop`.
 - DI через `Dispatcher(scanner=..., bot_state=..., asm=..., provider_id=...)`. Имя параметра `state` нельзя — занято FSMContext aiogram (есть тест).
 - `access.py` — allow-list по `ALLOWED_USER_IDS`: в трипах данные пациентов.
@@ -49,6 +50,13 @@ Python 3.14 + aiogram 3, окружение `.venv` (`python -m venv .venv`, `pi
 - Трипы компании: `GET /rest/view/transportation_provider_trips_data_active.json?transportation_provider.id=<SENTRY_PROVIDER_ID>` — цен там нет.
 - `sort` без `+`: закодированный `%2B` → 400.
 - Время — нью-йоркское строкой `YYYY-MM-DD HH:MM:SS`; сравнивается строкой с «сейчас» в `America/New_York`.
+
+## API triplink
+
+- portal.triplink.ai — React; данные — gRPC-web (`application/grpc-web+proto`, бинарный protobuf) на `https://api-dashboard.triplink.ai/services.v1.<Service>/<Method>`. Схемы — в бандле портала (`super(\`services.v1.…\`,[{no:…,name:…}])`); `bot/protobuf.py` — ручной кодек без сгенерированных классов.
+- Вход: `AuthService/SignInSendCode` {1 email, 2 password} → `token` (JWT ~83 дня) сразу, кода нет. Дальше `authorization: Bearer <JWT>` + `fleet_id` из `UserService/GetMyUser` (user.12[].2).
+- Трипы: `TripsService/TripGet` (page, per_page=100, start_date/end_date, sort_by=2 PICKUP_TIME, sort_type=1) — время, адреса, имя, `rate`; телефон и мили — только в `TripRetrieve` (customer_phones, trip.distance в милях). Email пассажира API не отдаёт. Статус 1 — AVAILABLE.
+- `.env`: `TRIPAI_LOGIN`, `TRIPAI_PASSWD`, необязательный `TRIPAI_TOKEN`.
 
 ## ASM
 

@@ -16,6 +16,9 @@ class Settings:
     poll_seconds: int
     asm_db_password: str | None
     sentry_provider_id: int  # transportation_provider.id компании в sentry
+    triplink_login: str | None
+    triplink_password: str | None
+    triplink_token: str | None  # JWT из браузера, если вход паролем не проходит
 
 
 def load_settings() -> Settings:
@@ -34,4 +37,7 @@ def load_settings() -> Settings:
         poll_seconds=int(os.getenv("POLL_SECONDS", "20")),
         asm_db_password=os.getenv("ASM_DB_PASSWORD") or None,
         sentry_provider_id=int(os.getenv("SENTRY_PROVIDER_ID", "1150")),
+        triplink_login=os.getenv("TRIPAI_LOGIN") or None,
+        triplink_password=os.getenv("TRIPAI_PASSWD") or None,
+        triplink_token=os.getenv("TRIPAI_TOKEN") or None,
     )

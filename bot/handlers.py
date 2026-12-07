@@ -66,6 +66,9 @@ HELP = (
     "трипы и биржа на равных; покажет, что снять с водителя и что взять\n"
     "/calc &lt;имя&gt; — доход водителя к концу смены по текущему расписанию ASM\n"
     "   без [время] /driver, /fix, /reimagine берут смену водителя из ASM\n"
+    "/steal [время] — свободные трипы triplink с pickup в ближайший час (NY) или с указанного времени, "
+    "напр. /steal 6: PU/DO, мили, адреса, пассажир, телефон; бот напишет, когда трип заберут · "
+    "/steal off — снять\n"
     "/alerts on|off — присылать ли новые хорошие трипы (по умолчанию выключено)\n"
     "/driver &lt;имя&gt; [время] — план трипов под водителя из ASM, напр. /driver Kozim 8-12: от его "
     "локации цепочка с упором на мульти/триплы/даблы; бот следит и шлёт замену, если трип ушёл или "
@@ -94,6 +97,7 @@ COMMANDS = [
     BotCommand(command="find", description="Что взять водителю прямо сейчас: /find Kozim"),
     BotCommand(command="reimagine", description="Новое расписание от текущего трипа"),
     BotCommand(command="calc", description="Доход водителя к концу смены"),
+    BotCommand(command="steal", description="Свободные трипы triplink на час: /steal 6"),
     BotCommand(command="alerts", description="Уведомления о хороших трипах: on/off"),
     BotCommand(command="driver_off", description="Снять слежение за водителем"),
     BotCommand(command="time", description="Окно времени pickup: /time 8-12, /time off"),

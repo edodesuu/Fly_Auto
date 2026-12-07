@@ -2,11 +2,11 @@
 
 import inspect
 
-from bot import driver_handlers, handlers
+from bot import driver_handlers, handlers, steal_handlers
 
 
 def test_handlers_do_not_use_reserved_state_name() -> None:
-    for module in (handlers, driver_handlers):
+    for module in (handlers, driver_handlers, steal_handlers):
         for name, fn in vars(module).items():
             if inspect.iscoroutinefunction(fn):
                 assert "state" not in inspect.signature(fn).parameters, name
