@@ -70,6 +70,9 @@ class DriverLocation:
     vehicle: str
     point: Point | None
     updated_at: datetime | None
+    passenger_limit: int = 3
+    wheelchair_spaces: int = 0
+    car_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,7 @@ class Assignment:
     active: bool  # не отменён и ещё не выполнен
     canceled: bool = False
     cost: float = 0.0  # Route Cost в ASM
+    car_id: str = ""
 
     @property
     def picked_up(self) -> bool:
@@ -167,7 +171,9 @@ class AsmClient:
         self._cache_at = time.monotonic()
         return self._cache
 
-    async def assignments(self, day: date) -> list[Assignment]:
+    async def assignments(
+        self, day: date, *, include_unassigned: bool = False, refresh: bool = False,
+    ) -> list[Assignment]:
         """Назначения водителей своей компании на день; не чаще раза в CACHE_SECONDS на компанию.
 
         Компания обязательно передаётся фильтром — без него геттер отдаёт весь день всех компаний.
@@ -178,12 +184,27 @@ class AsmClient:
         for company_id in sorted(self._company_ids):
             key = (day, company_id)
             cached = self._routes.get(key)
-            if cached is None or time.monotonic() - cached[0] >= CACHE_SECONDS:
+            if refresh or cached is None or time.monotonic() - cached[0] >= CACHE_SECONDS:
                 rows = await self.call(GET_ROUTES, [datetime.combine(day, datetime.min.time()), None, company_id])
-                cached = (time.monotonic(), parse_assignments(rows))
+                cached = (time.monotonic(), parse_assignments(rows, include_unassigned=True))
                 self._routes[key] = cached
             result += cached[1]
-        return result
+        return result if include_unassigned else [route for route in result if route.driver_id]
+
+    async def verify_assignment(
+        self, day: date, trip_id: str, driver_id: str, car_id: str,
+    ) -> Assignment | None:
+        """Подтверждает назначение по свежей строке заказа и обоим идентификаторам."""
+        if not driver_id or not car_id:
+            raise ValueError("Для сверки нужны идентификаторы водителя и машины")
+        rows = await self.assignments(day, include_unassigned=True, refresh=True)
+        matches = [row for row in rows if row.trip_id == trip_id]
+        if len(matches) != 1:
+            return None
+        route = matches[0]
+        if route.active and not route.canceled and route.driver_id == driver_id and route.car_id == car_id:
+            return route
+        return None
 
     async def shifts(self, day: date) -> dict[str, TimeWindow]:
         """Часы смены водителей (ID → окно) на день; не чаще раза в CACHE_SECONDS."""
@@ -221,24 +242,30 @@ def join_drivers(drivers: list[dict[str, Any]], cars: list[dict[str, Any]]) -> l
             vehicle=str(car.get("INV_NR") or d.get("INV_NR") or ""),
             point=Point(lat, lon) if lat is not None and lon is not None else None,
             updated_at=car.get("LAST_KNOWN_LAT_LON_UPD_DT"),
+            passenger_limit=min(5, int(car.get("PASSENGER_CNT") or 0)),
+            wheelchair_spaces=int(car.get("WHEELCAIR_CNT") or 0),
+            car_id=str(car.get("CAR_ID") or ""),
         ))
     return result
 
 
-def parse_assignments(rows: list[dict[str, Any]]) -> list[Assignment]:
-    """Строки GETROUTESONDATE → назначения (без водителя — пропускаем)."""
+def parse_assignments(
+    rows: list[dict[str, Any]], *, include_unassigned: bool = False,
+) -> list[Assignment]:
+    """Строки GETROUTESONDATE → назначения."""
     return [
         Assignment(
             trip_id=str(r["TRIP_ID"]),
-            driver_id=str(r["DRIVER_ID"]),
+            driver_id=str(r.get("DRIVER_ID") or ""),
             route_status=str(r.get("ROUTE_ST") or ""),
             active=r.get("FLAG_CANCEL") != "Y" and r.get("FLAG_FINISH") != "Y"
             and r.get("ROUTE_ST") != DONE_ROUTE_STATUS,
             canceled=r.get("FLAG_CANCEL") == "Y",
             cost=_float(r.get("COST")) or 0.0,
+            car_id=str(r.get("CAR_ID") or ""),
         )
         for r in rows
-        if r.get("DRIVER_ID") and r.get("TRIP_ID")
+        if r.get("TRIP_ID") and (include_unassigned or r.get("DRIVER_ID"))
     ]
 
 

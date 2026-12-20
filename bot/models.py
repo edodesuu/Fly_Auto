@@ -27,6 +27,19 @@ class Trip:
     passengers: int
     service_level: str
     dropoff_at: str | None = None  # плановое время DO, тот же формат
+    latest_pickup_at: str | None = None
+
+    @property
+    def pickup_deadline(self) -> datetime:
+        scheduled = datetime.fromisoformat(self.pickup_at)
+        if self.latest_pickup_at:
+            try:
+                latest = datetime.fromisoformat(self.latest_pickup_at)
+                if latest.tzinfo == scheduled.tzinfo and latest >= scheduled:
+                    return latest
+            except ValueError:
+                pass
+        return scheduled
 
     @property
     def pay_per_mile(self) -> float:
@@ -101,4 +114,5 @@ def parse_trip(raw: dict[str, Any]) -> Trip:
         passengers=int(leg.get("passenger_count") or 1),
         service_level=(leg.get("service_level") or {}).get("code", ""),
         dropoff_at=raw.get("scheduled_drop_off_timestamp") or None,
+        latest_pickup_at=str(raw.get("latest_pick_up_timestamp") or "") or None,
     )

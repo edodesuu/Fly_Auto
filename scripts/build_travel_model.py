@@ -68,6 +68,8 @@ def load(raw: Path) -> list[dict]:
             rows.append({
                 "driver": (r.get("driver") or {}).get("id"),
                 "pu": pu, "do": do, "arrival": arrival,
+                "scheduled_pu": r.get("scheduled_pick_up_timestamp"),
+                "scheduled_do": r.get("scheduled_drop_off_timestamp"),
                 "minutes": minutes, "miles": miles, "straight": _haversine(p, q),
                 "p": p, "q": q,
                 "pc": (pick.get("county") or {}).get("name", "?"),
@@ -120,17 +122,20 @@ def bucket_centers(rows: list[dict], dist_key: str) -> list[float]:
     ]
 
 
-def main() -> None:
-    raw = Path(sys.argv[1]) if len(sys.argv) > 1 else RAW
-    rows = load(raw)
-    mark_shared(rows)
+def solo_trips(rows: list[dict]) -> list[dict]:
     # Отсекаем явный мусор отметок: быстрее 1.2 мин/миля (50 mph) или медленнее 20 мин/миля.
-    solo = [r for r in rows if not r["shared"] and 1.2 < r["minutes"] / r["miles"] < 20]
+    return [r for r in rows if not r["shared"] and 1.2 < r["minutes"] / r["miles"] < 20]
+
+
+def build_model(rows: list[dict], source: str) -> dict:
+    import bot.travel as travel
+
+    solo = solo_trips(rows)
     road = table(solo, "miles")
     straight = table(solo, "straight")
 
     model = {
-        "source": f"{raw.name}: {len(rows)} выполненных трипов, {len(solo)} одиночных",
+        "source": f"{source}: {len(rows)} выполненных трипов, {len(solo)} одиночных",
         "mile_edges": MILE_EDGES,
         "road_centers": bucket_centers(solo, "miles"),
         "straight_centers": bucket_centers(solo, "straight"),
@@ -138,7 +143,6 @@ def main() -> None:
         "straight": straight,
     }
     # Поправка на пару районов: во сколько раз медленнее/быстрее типичного при том же часе и дистанции.
-    import bot.travel as travel  # noqa: E402 — модуль читает модель, поэтому импорт после её сборки
     travel.set_model(model)
     ratios = defaultdict(list)
     for r in solo:
@@ -151,6 +155,14 @@ def main() -> None:
         for r in rows if r["arrival"] and 0 <= (r["pu"] - r["arrival"]).total_seconds() / 60 < 60
     ]
     model["pickup_wait_minutes"] = round(statistics.median(waits), 1) if waits else 5.0
+    return model
+
+
+def main() -> None:
+    raw = Path(sys.argv[1]) if len(sys.argv) > 1 else RAW
+    rows = load(raw)
+    mark_shared(rows)
+    model = build_model(rows, raw.name)
     OUT.write_text(json.dumps(model, ensure_ascii=False, indent=1), encoding="utf-8")
     print(model["source"], "->", OUT)
     print("ожидание на pickup, медиана:", model["pickup_wait_minutes"], "мин")

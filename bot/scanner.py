@@ -34,9 +34,9 @@ class Scanner:
     scans: int = 0
     _own: tuple[float, list[Trip]] = (0.0, [])
 
-    async def own_trips(self, provider_id: int) -> list[Trip]:
+    async def own_trips(self, provider_id: int, *, refresh: bool = False) -> list[Trip]:
         """Трипы, уже взятые компанией на сегодня–завтра; кэш OWN_CACHE_SECONDS."""
-        if time.monotonic() - self._own[0] < OWN_CACHE_SECONDS:
+        if not refresh and time.monotonic() - self._own[0] < OWN_CACHE_SECONDS:
             return self._own[1]
         now = datetime.now(NY)
         trips = await self.client.fetch_own_trips(

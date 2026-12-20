@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiogram import BaseMiddleware
-from aiogram.types import Message, TelegramObject
+from aiogram.types import CallbackQuery, Message, TelegramObject
 
 
 class AllowListMiddleware(BaseMiddleware):
@@ -17,6 +17,9 @@ class AllowListMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
+        if isinstance(event, CallbackQuery) and event.from_user.id not in self._allowed:
+            await event.answer("Нет доступа.", show_alert=True)
+            return None
         if isinstance(event, Message) and event.from_user:
             if event.from_user.id not in self._allowed:
                 await event.answer(

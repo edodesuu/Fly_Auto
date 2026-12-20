@@ -87,7 +87,7 @@ HELP = (
 
 COMMANDS = [
     BotCommand(command="top", description="Хорошие трипы: /top bk qn 8-12"),
-    BotCommand(command="big", description="Трипы от $50"),
+    BotCommand(command="big", description=f"Трипы от ${BIG_PAY:.0f}, настройка /big on|off"),
     BotCommand(command="doubles", description="Дабл трипы: /doubles bk qn 8-12"),
     BotCommand(command="triples", description="Трипл трипы (3 по одному маршруту)"),
     BotCommand(command="multi", description="3+ трипа по одному маршруту"),
