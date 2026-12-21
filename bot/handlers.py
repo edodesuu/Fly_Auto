@@ -31,7 +31,7 @@ TOP_HELP = (
     "Примеры: /top bk qn · /top mn bx 8-11 · /top * bk · /top 14-18"
 )
 START = (
-    "Слежу за биржей sentry и присылаю новые триплы и мульти, трипы от $50 и хорошие трипы.\n"
+    f"Слежу за биржей sentry и присылаю новые триплы и мульти, трипы от ${BIG_PAY:.0f} и хорошие трипы.\n"
     "Полное описание — /help"
 )
 HELP = (
@@ -39,7 +39,7 @@ HELP = (
     "Каждые ~20–50 с сканирует биржу свободных трипов sentry и присылает новое:\n"
     "🔗 триплы и мульти (3+ трипа) от $70/ч — pickup-ы ближе 1.5 mi и 30 мин, drop-off-ы ближе 3 mi, "
     "до 4 пассажиров; кнопка «Общий маршрут». Даблы — только по /doubles;\n"
-    "💎 трипы от $50;\n"
+    f"💎 трипы от ${BIG_PAY:.0f};\n"
     "🆕 хорошие трипы (до 10 лучших по $/час) — только после /alerts on;\n"
     "🚫 отмены назначенных трипов в ASM (проверка раз в минуту).\n"
     "Первый скан после запуска только запоминает биржу, без уведомлений.\n\n"
@@ -53,7 +53,7 @@ HELP = (
     "/top [откуда] [куда] [время] — хорошие трипы, до 20 лучших\n"
     "   районы: bk Kings · qn Queens · mn New York · bx Bronx · si Richmond · * любой\n"
     "   примеры: /top bk qn · /top mn bx 8-11 · /top * bk · /top 14-18\n"
-    "/big [время] — трипы от $50\n"
+    f"/big [время] — трипы от ${BIG_PAY:.0f}\n"
     "/doubles [откуда] [куда] [время] — все дабл трипы, напр. /doubles bk qn 8-12\n"
     "/triples [откуда] [куда] [время] — по 3 трипа на одну машину\n"
     "/multi [откуда] [куда] [время] — 3 и больше трипов по одному маршруту\n"
@@ -87,7 +87,7 @@ HELP = (
 
 COMMANDS = [
     BotCommand(command="top", description="Хорошие трипы: /top bk qn 8-12"),
-    BotCommand(command="big", description="Трипы от $50"),
+    BotCommand(command="big", description=f"Трипы от ${BIG_PAY:.0f}"),
     BotCommand(command="doubles", description="Дабл трипы: /doubles bk qn 8-12"),
     BotCommand(command="triples", description="Трипл трипы (3 по одному маршруту)"),
     BotCommand(command="multi", description="3+ трипа по одному маршруту"),
@@ -291,7 +291,7 @@ async def alerts(message: Message, command: CommandObject, bot_state: BotState) 
     on = message.chat.id in bot_state.good_alerts
     await message.answer(
         f"🆕 Уведомления о новых хороших трипах: {'включены' if on else 'выключены'}.\n"
-        "Триплы/мульти, трипы от $50 и отмены в ASM приходят всегда (кроме /pause). /alerts on · /alerts off"
+        f"Триплы/мульти, трипы от ${BIG_PAY:.0f} и отмены в ASM приходят всегда (кроме /pause). /alerts on · /alerts off"
     )
 
 

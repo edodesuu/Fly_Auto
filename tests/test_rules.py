@@ -62,7 +62,7 @@ def test_min_pay_thresholds() -> None:
 
 
 def test_big_and_rank_by_hour() -> None:
-    assert is_big(trip(15, 50)) and not is_big(trip(15, 49.99))
+    assert is_big(trip(15, 44)) and not is_big(trip(15, 43.99))
     assert rank_key(trip(3, 20)) > rank_key(trip(7, 25))
 
 

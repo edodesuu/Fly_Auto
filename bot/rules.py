@@ -12,7 +12,7 @@
 from bot.models import Trip, TripGroup
 from bot.travel import block_minutes, busy_minutes
 
-BIG_PAY = 50.0
+BIG_PAY = 44.0
 SOLO_MIN_PER_HOUR = 50.0
 GROUP_MIN_PER_HOUR = 70.0
 DAY_TARGET = 400.0

@@ -27,7 +27,7 @@ Message = tuple[str, InlineKeyboardMarkup | None]
 
 
 def build_messages(result: ScanResult, window: TimeWindow | None, with_good: bool) -> list[Message]:
-    """Сообщения о новом на бирже для чата: триплы/мульти, от $50 и (по /alerts) хорошие; по времени pickup."""
+    """Сообщения о новых триплах/мульти, трипах от BIG_PAY и хороших трипах (по /alerts)."""
     if result.first_run:
         where = f" (окно ⏰ {window})" if window else ""
         return [(f"🟢 Сканер запущен: на бирже {len(result.upcoming)} предстоящих трипов{where}. "

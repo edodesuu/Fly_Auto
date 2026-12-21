@@ -78,7 +78,7 @@ class Scanner:
         return by_time(sorted(found, key=rank_key, reverse=True)[:n])
 
     def big(self, window: TimeWindow | None = None) -> list[Trip]:
-        """Трипы от $50 в окне, по времени pickup."""
+        """Трипы с оплатой от BIG_PAY в окне, по времени pickup."""
         return by_time([t for t in self.upcoming if is_big(t) and in_window(t, window)])
 
     def groups(
