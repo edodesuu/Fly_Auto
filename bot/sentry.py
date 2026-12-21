@@ -75,6 +75,7 @@ class SentryClient:
         self._login = login
         self._password = password
         self._token = token
+        self.allow_login = lambda: True
         self._last_login = 0.0
         self._captcha_until = 0.0
         # Без cookie: старый PHPSESSID из прошлой сессии ломает запросы с новым токеном.
@@ -87,6 +88,8 @@ class SentryClient:
 
     async def login(self) -> None:
         """csrf-token → start-session; токен приходит в cookie."""
+        if not self.allow_login():
+            raise UnauthorizedError("Для /big нужна общая сессия Firefox: установи SENTRY_AUTH или используй /token")
         if not (self._login and self._password):
             raise UnauthorizedError("нет SENTRY_LOGIN/SENTRY_PASSWORD для входа")
         if time.monotonic() < self._captcha_until:

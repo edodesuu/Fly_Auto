@@ -16,6 +16,7 @@ from bot.asm import AsmClient, find_driver
 from bot.dispatch import now_ny
 from bot.formatting import chunk_lines
 from bot.handlers import clear
+from bot.sentry import SentryClient, SentryError
 
 router = Router()
 log = logging.getLogger(__name__)
@@ -23,7 +24,9 @@ COMMANDS = [
     BotCommand(command="statistics", description="Маршруты ASM за день"),
     BotCommand(command="profit", description="Выручка ASM за день, неделю или месяц"),
     BotCommand(command="autofix", description="Настройка автоматических замен"),
+    BotCommand(command="fill", description="Настройка заполнения свободных окон"),
     BotCommand(command="big", description="Автовзятие поездок от $44: on/off"),
+    BotCommand(command="token", description="Подключить сессию Firefox для Sentry"),
     BotCommand(command="double", description="Настройка даблов водителя"),
     BotCommand(command="lock", description="Разрешённые районы водителя"),
     BotCommand(command="blacklist", description="Запрещённые зоны водителя"),
@@ -82,7 +85,7 @@ class PendingDriver:
 DriverChoices = dict[tuple[int, int], PendingDriver]
 
 
-@router.message(Command("autofix", "big", "double", "lock", "blacklist"))
+@router.message(Command("autofix", "fill", "big", "double", "lock", "blacklist"))
 async def setting(
     message: Message, command: CommandObject, asm: AsmClient | None,
     reborn_settings: RebornSettings, driver_choices: DriverChoices,
@@ -109,7 +112,10 @@ async def setting(
         if mode == "lock" and zone not in {"bk", "qn", "ny", "bx"}:
             await message.answer("Районы для /lock: bk, qn, ny, bx.")
             return
-    if not words and mode in ("big", "autofix"):
+    if not words and mode in ("big", "autofix", "fill"):
+        if mode == "big" and enabled and asm is None:
+            await message.answer("Для /big требуется подключение ASM, чтобы подтвердить взятые поездки.")
+            return
         await save_setting(message, reborn_settings, mode, "", zone, enabled)
         return
     if not words or asm is None:
@@ -175,15 +181,18 @@ async def save_setting(
         log.exception("Не удалось сохранить настройку Reborn")
         await message.answer("Не удалось сохранить настройку.")
         return False
-    await message.answer(
-        f"/{mode} {'on' if enabled else 'off'} — настройка сохранена. "
-        "Автоматические операции пока не подключены."
-    )
+    if mode == "big" and enabled:
+        await message.answer("/big on — трипы от $44 будут взяты на компанию и появятся в ASM без водителя.")
+    else:
+        await message.answer(f"/{mode} {'on' if enabled else 'off'} — настройка сохранена.")
     return True
 
 
 @router.message(Command("statistics", "profit"))
-async def report(message: Message, command: CommandObject, asm: AsmClient | None) -> None:
+async def report(
+    message: Message, command: CommandObject, asm: AsmClient | None,
+    sentry: SentryClient, provider_id: int,
+) -> None:
     statistics = command.command.lower() == "statistics"
     args = (command.args or "").split()
     period = args.pop(0).lower() if args and args[0].lower() in {"daily", "weekly", "monthly"} else "daily"
@@ -208,6 +217,18 @@ async def report(message: Message, command: CommandObject, asm: AsmClient | None
         last = min(today, (first + timedelta(days=32)).replace(day=1) - timedelta(days=1))
     try:
         names = {driver.driver_id: driver.name for driver in await asm.drivers()}
+        scheduled = {}
+        if statistics:
+            try:
+                scheduled = {
+                    trip.trip_id: trip.pickup_at[11:16]
+                    for trip in await sentry.fetch_own_trips(
+                        provider_id, day.isoformat(), (day + timedelta(days=1)).isoformat(),
+                    )
+                    if trip.pickup_at[:10] == day.isoformat()
+                }
+            except SentryError:
+                log.warning("Плановое время Sentry недоступно для /statistics")
         lines = []
         totals: dict[str, float] = {}
         while first <= last:
@@ -218,7 +239,10 @@ async def report(message: Message, command: CommandObject, asm: AsmClient | None
                 for route in routes:
                     driver = names.get(route.driver_id, route.driver_id) or "без водителя"
                     status = "отмена" if route.canceled else route.route_status or "без статуса"
-                    lines.append(f"{route.trip_id} · {driver} · {status}")
+                    pickup = scheduled.get(route.trip_id)
+                    if not pickup and route.actual_pickup:
+                        pickup = f"{route.actual_pickup[11:16]} факт"
+                    lines.append(f"{route.trip_id} · {pickup or '—'} · {driver} · {status}")
             else:
                 for route in routes:
                     if route.done:

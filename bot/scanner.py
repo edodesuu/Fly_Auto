@@ -2,7 +2,7 @@
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from bot.counties import ANY, matches
@@ -32,20 +32,24 @@ class Scanner:
     upcoming: list[Trip] = field(default_factory=list)
     last_scan_at: datetime | None = None
     scans: int = 0
-    _own: tuple[float, list[Trip]] = (0.0, [])
+    _own: tuple[tuple[int, date] | None, float, list[Trip]] = (None, 0.0, [])
 
-    async def own_trips(self, provider_id: int, *, refresh: bool = False) -> list[Trip]:
+    async def own_trips(
+        self, provider_id: int, *, refresh: bool = False, day: date | None = None,
+    ) -> list[Trip]:
         """Трипы, уже взятые компанией на сегодня–завтра; кэш OWN_CACHE_SECONDS."""
-        if not refresh and time.monotonic() - self._own[0] < OWN_CACHE_SECONDS:
-            return self._own[1]
-        now = datetime.now(NY)
+        day = day or datetime.now(NY).date()
+        key = (provider_id, day)
+        cache_key, fetched_at, cached = self._own
+        if not refresh and cache_key == key and time.monotonic() - fetched_at < OWN_CACHE_SECONDS:
+            return cached
         trips = await self.client.fetch_own_trips(
-            provider_id, now.date().isoformat(), (now + timedelta(days=1)).date().isoformat()
+            provider_id, day.isoformat(), (day + timedelta(days=1)).isoformat()
         )
-        self._own = (time.monotonic(), trips)
+        self._own = (key, time.monotonic(), trips)
         return trips
 
-    async def scan(self) -> ScanResult:
+    async def scan(self, *, include_groups: bool = True) -> ScanResult:
         now = datetime.now(NY)
         trips = await self.client.fetch_marketplace(
             now.date().isoformat(), (now + timedelta(days=1)).date().isoformat()
@@ -59,7 +63,7 @@ class Scanner:
         new_groups = [
             g for g in find_groups(upcoming, 3)
             if any(t.id in fresh_ids for t in g.trips)
-        ]
+        ] if include_groups else []
         first_run = self.scans == 0
         self.upcoming = upcoming
         self.last_scan_at = now

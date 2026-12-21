@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import sqlite3
 import zlib
 from contextlib import closing
@@ -7,10 +9,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from bot.models import Point, Trip
+from bot.asm import Assignment
 from bot.planner import Block, Stop
 from bot.reborn_history import PreviewHistory
 from bot.reborn_big import BigQueue
-from bot.reborn_planning import candidate_blocks, choose_gap, repair_connection, slot_value, timed_block
+from bot.reborn_planning import candidate_blocks, choose_gap, choose_shift_gap, repair_connection, slot_value, timed_block
 
 
 NOW = datetime(2026, 11, 30, 10)
@@ -30,6 +33,30 @@ def test_big_queue_keeps_submitted_trip_across_restart(tmp_path: Path) -> None:
     queue.confirm({"T1"})
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT trip_id, status FROM big_queue").fetchall() == [("T1", "confirmed")]
+
+
+def test_big_queue_waits_for_asm_confirmed(tmp_path: Path, caplog) -> None:
+    class MissingThenConfirmed:
+        rows: list[Assignment] = []
+
+        async def assignments(self, day, *, include_unassigned):
+            assert day == NOW.date()
+            assert include_unassigned
+            return self.rows
+
+    queue = BigQueue(tmp_path / "big.sqlite3")
+    queue.reconcile([trip(1, 20, 44)], enabled=True)
+    assert queue.mark_submitted("T1")
+    asm = MissingThenConfirmed()
+    asyncio.run(queue.reconcile_asm(asm))
+    assert queue.has_pending_attempt()
+    asm.rows = [Assignment("T1", "", "C", True)]
+    with caplog.at_level(logging.INFO, logger="bot.reborn_big"):
+        asyncio.run(queue.reconcile_asm(asm))
+        asyncio.run(queue.reconcile_asm(asm))
+    assert caplog.messages.count("/big: T1 зачислен в Confirmed в ASM") == 1
+    assert not queue.has_pending_attempt()
+    assert queue.reconcile([trip(1, 20, 44)], enabled=True) == ()
 
 
 def test_lpu_allows_same_scheduled_time_and_propagates_delay() -> None:
@@ -52,6 +79,15 @@ def test_gap_rejected_when_delay_breaks_later_pickup() -> None:
     next_trip = replace(trip(2, 11), latest_pickup_at="2026-11-30 11:00:00")
     assert choose_gap(blocks, origin, [next_trip], end, 20, paired_only=False)
     assert choose_gap(blocks, origin, [next_trip, trip(3, 12)], end, 20, paired_only=False) is None
+
+
+def test_gap_search_can_place_candidate_after_an_existing_assignment() -> None:
+    origin = Stop(HERE, NOW)
+    end = NOW + timedelta(hours=3)
+    scheduled = trip(1, 5)
+    block = Block.of((trip(2, 45),))
+    assert choose_gap([block], origin, [scheduled], end, 20, paired_only=False) is None
+    assert choose_shift_gap([block], origin, [scheduled], end, 20, paired_only=False, demand={}) == block
 
 
 def test_demand_counts_each_trip_once_on_previous_matching_weekdays(tmp_path: Path) -> None:

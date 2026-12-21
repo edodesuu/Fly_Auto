@@ -15,6 +15,7 @@ import asyncio
 import logging
 import re
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ DONE_ROUTE_STATUS = "DO"  # высажен
 PICKED_UP_STATUS = "PU"  # пассажир в машине
 ON_ROUTE_STATUS = "OR"  # водитель едет к пассажиру
 ACTIVE_STATUS = "A"
+CONFIRMED_ROUTE_STATUS = "C"
 
 
 def _init_thick_mode() -> None:
@@ -86,6 +88,20 @@ class Assignment:
     canceled: bool = False
     cost: float = 0.0  # Route Cost в ASM
     car_id: str = ""
+    actual_pickup: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return (
+            self.active and not self.canceled and not self.driver_id
+            and not self.car_id and self.route_status == CONFIRMED_ROUTE_STATUS
+        )
+
+    def assigned_to(self, driver_id: str, car_id: str) -> bool:
+        return (
+            bool(driver_id and car_id) and self.active and not self.canceled
+            and self.driver_id == driver_id and self.car_id == car_id
+        )
 
     @property
     def picked_up(self) -> bool:
@@ -131,6 +147,7 @@ class AsmClient:
 
     def _connect(self) -> oracledb.Connection:
         if self._connection is None or not self._connection.is_healthy():
+            self._discard_connection()
             _init_thick_mode()
             p = self._conn_params
             self._connection = oracledb.connect(
@@ -141,9 +158,28 @@ class AsmClient:
             log.info("Подключился к базе ASM (read only)")
         return self._connection
 
+    def _discard_connection(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            with suppress(oracledb.Error):
+                connection.close()
+
     def _call(self, getter: str, args: list[Any]) -> list[dict[str, Any]]:
         if getter not in ALLOWED_GETTERS:
             raise ValueError(f"{getter} не в белом списке геттеров ASM")
+        try:
+            return self._read(getter, args)
+        except oracledb.Error as exc:
+            error = exc.args[0]
+            if (getattr(error, "full_code", "") not in {
+                "DPY-4011", "DPI-1010", "DPI-1080", "ORA-03113", "ORA-03114", "ORA-03135",
+            } and not (self._connection is not None and not self._connection.is_healthy())):
+                raise
+            self._discard_connection()
+            log.warning("Соединение Oracle ASM оборвалось, повторяю чтение после переподключения")
+            return self._read(getter, args)
+
+    def _read(self, getter: str, args: list[Any]) -> list[dict[str, Any]]:
         conn = self._connect()
         with conn.cursor() as cur:
             # Каждый вызов — в своей read-only транзакции; rollback ниже её закрывает.
@@ -151,9 +187,13 @@ class AsmClient:
             try:
                 ref = cur.callfunc(getter, oracledb.DB_TYPE_CURSOR, args)
                 names = [d[0] for d in ref.description or []]
-                return [dict(zip(names, row)) for row in ref.fetchall()]
-            finally:
-                conn.rollback()
+                rows = [dict(zip(names, row)) for row in ref.fetchall()]
+            except oracledb.Error:
+                with suppress(oracledb.Error):
+                    conn.rollback()
+                raise
+            conn.rollback()
+            return rows
 
     async def call(self, getter: str, args: list[Any]) -> list[dict[str, Any]]:
         """Вызов геттера в отдельном потоке, чтобы не блокировать бота."""
@@ -202,7 +242,7 @@ class AsmClient:
         if len(matches) != 1:
             return None
         route = matches[0]
-        if route.active and not route.canceled and route.driver_id == driver_id and route.car_id == car_id:
+        if route.assigned_to(driver_id, car_id):
             return route
         return None
 
@@ -263,6 +303,7 @@ def parse_assignments(
             canceled=r.get("FLAG_CANCEL") == "Y",
             cost=_float(r.get("COST")) or 0.0,
             car_id=str(r.get("CAR_ID") or ""),
+            actual_pickup=r["PICK_UP"].isoformat(" ") if isinstance(r.get("PICK_UP"), datetime) else None,
         )
         for r in rows
         if r.get("TRIP_ID") and (include_unassigned or r.get("DRIVER_ID"))

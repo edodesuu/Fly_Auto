@@ -3,11 +3,12 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from sqlite3 import Error as SQLiteError
 
-from bot.asm import Assignment, DriverLocation
+from bot.asm import AsmClient, Assignment, DriverLocation
+from bot.asm_grid import GridTiming
 from bot.timefilter import TimeWindow
 from bot.counties import parse_county
 from bot.dispatch import now_ny
@@ -21,7 +22,7 @@ from bot.reborn_history import PreviewHistory, demand_cell, trip_snapshot
 from bot.rules import is_good, is_good_group
 from bot.scanner import Scanner
 from bot.scoring import GroupRules, find_doubles
-from bot.travel import drive_minutes, pickup_wait_minutes
+from bot.travel import DROPOFF_MINUTES, drive_minutes, pickup_wait_minutes, ride_minutes
 
 log = logging.getLogger(__name__)
 RELAX_AFTER = timedelta(minutes=7)
@@ -72,7 +73,7 @@ def slot_value(block: Block, origin: Stop, next_pickup: Stop | None, shift_end: 
 
 
 def candidate_blocks(trips: list[Trip], doubles: bool, relaxed: bool, capacity: int = 3) -> list[Block]:
-    trips = [trip for trip in trips if 0 < trip.passengers <= capacity]
+    trips = [trip for trip in trips if 0 < trip.passengers <= capacity and trip.pay > 0]
     blocks = [Block.of((trip,)) for trip in trips if relaxed or is_good(trip)]
     if doubles:
         seated = [trip for trip in trips if not trip.wheelchair]
@@ -87,6 +88,24 @@ class DispatchSnapshot:
     shifts: dict[str, TimeWindow]
     assignments: list[Assignment]
     drivers: list[DriverLocation]
+    grid: dict[str, GridTiming] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DispatchProposal:
+    driver_id: str
+    car_id: str
+    trips: tuple[str, ...]
+    replace_trip: str | None = None
+
+    def confirmed_by(self, rows: dict[str, Assignment]) -> bool:
+        return bool(self.trips) and all(
+            (row := rows.get(trip_id)) is not None and row.assigned_to(self.driver_id, self.car_id)
+            for trip_id in self.trips
+        ) and (
+            self.replace_trip is None
+            or ((old := rows.get(self.replace_trip)) is not None and old.available)
+        )
 
 
 class RebornPreview:
@@ -98,11 +117,34 @@ class RebornPreview:
         self.demand: dict[tuple[int, int, int], int] = {}
         self.no_work_since: dict[str, datetime] = {}
         self.last_proposals: dict[str, tuple[str, ...]] = {}
+        self.dispatch_proposals: dict[str, DispatchProposal] = {}
+        self.awaiting_confirmation: dict[str, DispatchProposal] = {}
+        self.confirmation_day: date | None = None
+
+    def observe_assignments(self, dispatch: DispatchSnapshot) -> list[DispatchProposal]:
+        if self.confirmation_day != dispatch.day:
+            self.awaiting_confirmation.clear()
+            self.confirmation_day = dispatch.day
+            return []
+        rows: dict[str, Assignment] = {}
+        duplicates = set()
+        for route in dispatch.assignments:
+            if route.trip_id in rows:
+                duplicates.add(route.trip_id)
+            rows[route.trip_id] = route
+        for trip_id in duplicates:
+            rows.pop(trip_id)
+        confirmed = []
+        for driver_id, proposal in tuple(self.awaiting_confirmation.items()):
+            if proposal.confirmed_by(rows):
+                confirmed.append(proposal)
+                del self.awaiting_confirmation[driver_id]
+        return confirmed
 
     async def scan(
         self, scanner: Scanner, provider_id: int,
         modes: dict[tuple[str, str, str], bool],
-        *, big_still_enabled: Callable[[], bool] | None = None,
+        *, big_still_enabled: Callable[[], bool] | None = None, asm: AsmClient | None = None,
     ) -> None:
         now = now_ny()
         observed_at = datetime.now(UTC)
@@ -119,18 +161,24 @@ class RebornPreview:
             candidates = await asyncio.to_thread(self.big_queue.reconcile, scanner.upcoming, enabled=big_enabled)
             if big_enabled:
                 proposals["big"] = candidates
-            if self.live_big and big_still_enabled is not None:
-                await self.big_queue.take_one(scanner, provider_id, candidates, enabled=big_still_enabled)
+            if self.live_big and big_still_enabled is not None and asm is not None:
+                await self.big_queue.take_one(scanner, provider_id, candidates, enabled=big_still_enabled, asm=asm)
         dispatch = self.dispatch
-        if dispatch and dispatch.day == now.date() and any(on and key[0] in {"autofix", "double"} for key, on in modes.items()):
+        if dispatch and dispatch.day == now.date():
             driver_proposals, inputs = await self.driver_proposals(scanner, dispatch, provider_id, modes, now)
             proposals.update(driver_proposals)
+            if self.confirmation_day == dispatch.day:
+                for driver_id, proposal in self.dispatch_proposals.items():
+                    if proposal.car_id:
+                        self.awaiting_confirmation[driver_id] = proposal
         else:
             self.no_work_since.clear()
+            self.dispatch_proposals.clear()
             inputs = {}
         if inputs or modes.get(("big", "", "")):
             inputs.update(
                 now=now.isoformat(),
+                separate_fill=True,
                 modes=[(*key, on) for key, on in sorted(modes.items())],
                 proposals=proposals,
             )
@@ -149,32 +197,45 @@ class RebornPreview:
     ) -> tuple[dict[str, tuple[str, ...]], dict]:
         shifts = dispatch.shifts
         assignments = dispatch.assignments
-        own = {trip.trip_id: trip for trip in await scanner.own_trips(provider_id)}
+        own = {trip.trip_id: trip for trip in await scanner.own_trips(provider_id, day=dispatch.day)}
+        for trip_id, timing in dispatch.grid.items():
+            if trip_id in own and timing.pickup_deadline:
+                own[trip_id] = replace(own[trip_id], latest_pickup_at=timing.pickup_deadline.isoformat(" "))
         drivers = sorted(dispatch.drivers, key=lambda driver: driver.driver_id)
-        market = [
-            trip for trip in scanner.upcoming
-            if trip.trip_id not in own and trip.pickup and trip.dropoff
+        available = {
+            route.trip_id: replace(own[route.trip_id], pay=route.cost or own[route.trip_id].pay)
+            for route in assignments if route.available and route.trip_id in own
+        }
+        occupied = {route.trip_id for route in assignments if not route.available}
+        candidates = [
+            trip for trip in scanner.upcoming if trip.trip_id not in own and trip.trip_id not in occupied
+        ] + list(available.values())
+        pool_today = [
+            trip for trip in candidates if trip.pickup and trip.dropoff
             and trip.pickup_at[:10] == now.date().isoformat()
         ]
-        reserved: set[int] = set()
+        reserved: set[str] = set()
+        dispatch_proposals = {}
         proposals = {}
         waiting = {}
         for driver in drivers:
             did = driver.driver_id
             fix = modes.get(("autofix", did, ""), modes.get(("autofix", "", ""), False))
+            fill = modes.get(("fill", did, ""), modes.get(("fill", "", ""), False))
             double_setting = modes.get(("double", did, ""))
             doubles = double_setting is not False
             shift = shifts.get(did)
-            if not (fix or double_setting) or shift is None:
+            if not (fix or fill or double_setting) or shift is None:
                 continue
             start = datetime.combine(now.date(), time.fromisoformat(shift.start))
             end = datetime.combine(now.date(), time.fromisoformat(shift.end))
             # Соседние календарные дни сейчас не загружаются.
             if not start <= now < end:
                 continue
-            # Без сопоставления зон ASM нельзя гарантировать соблюдение запрета.
-            if any(on and mode == "blacklist" and driver_id == did for (mode, driver_id, _), on in modes.items()):
-                continue
+            excluded_zones = {
+                zone.strip().casefold() for (mode, driver_id, zone), on in modes.items()
+                if on and mode == "blacklist" and driver_id == did
+            }
             counties = {
                 parse_county(zone) for (mode, driver_id, zone), on in modes.items()
                 if on and mode == "lock" and driver_id == did
@@ -182,11 +243,25 @@ class RebornPreview:
             mine = [a for a in assignments if a.active and a.driver_id == did]
             if any(a.trip_id not in own or not own[a.trip_id].pickup or not own[a.trip_id].dropoff for a in mine):
                 continue
-            anchors = [own[a.trip_id] for a in mine if a.on_trip]
+            anchors = [a for a in mine if a.on_trip]
             if len(anchors) > 1:
                 continue
             if anchors:
-                anchor = trip_end(anchors[0])
+                route = anchors[0]
+                trip = own[route.trip_id]
+                anchor = trip_end(trip)
+                if route.picked_up and route.actual_pickup:
+                    actual = datetime.fromisoformat(route.actual_pickup)
+                    if actual.date() == now.date() and actual <= now:
+                        duration = ride_minutes(replace(trip, pickup_at=route.actual_pickup))
+                        anchor = Stop(anchor.point, actual + timedelta(minutes=duration + DROPOFF_MINUTES))
+                timing = dispatch.grid.get(route.trip_id)
+                if timing and timing.vehicle and timing.vehicle == driver.vehicle.strip().casefold():
+                    if timing.dropoff_eta and now <= timing.dropoff_eta <= end:
+                        anchor = Stop(anchor.point, timing.dropoff_eta)
+                    elif not route.picked_up and timing.pickup_eta and now <= timing.pickup_eta <= end:
+                        estimated_pickup = max(timing.pickup_eta, datetime.fromisoformat(trip.pickup_at))
+                        anchor = trip_end(replace(trip, pickup_at=estimated_pickup.isoformat(" ")))
                 origin = Stop(anchor.point, max(now, anchor.at))
             elif driver.point:
                 origin = Stop(driver.point, now)
@@ -196,12 +271,14 @@ class RebornPreview:
                 (replace(own[a.trip_id], pay=a.cost) for a in mine if not a.on_trip),
                 key=lambda trip: trip.pickup_at,
             )
-            if future and future[0].pickup_deadline < now:
-                continue
             pool = [
-                trip for trip in market if trip.id not in reserved
+                trip for trip in pool_today if trip.trip_id not in reserved
                 and (not counties or trip.pickup_county in counties)
                 and (not trip.wheelchair or (driver.wheelchair_spaces > 0 and trip.passengers == 1))
+                and (not excluded_zones or (
+                    (timing := dispatch.grid.get(trip.trip_id)) is not None
+                    and timing.pickup_zone and timing.pickup_zone not in excluded_zones
+                ))
             ]
             blocks = candidate_blocks(pool, doubles, relaxed=False, capacity=driver.passenger_limit)
             old, choice = repair_connection(blocks, origin, future, end) if fix else (None, None)
@@ -214,28 +291,34 @@ class RebornPreview:
             if old is not None and choice is None:
                 proposals[f"driver {did}"] = ("разрыв без замены", old.trip_id)
                 continue
-            if choice is None:
-                choice = choose_gap(blocks, origin, future, end, MAX_DEADHEAD, paired_only=not fix,
-                                    demand=self.demand)
-            if choice is None and origin.at <= now + GAP_HORIZON:
+            find_gap = fill or bool(double_setting)
+            if choice is None and find_gap:
+                choice = choose_shift_gap(blocks, origin, future, end, MAX_DEADHEAD, paired_only=not fill,
+                                          demand=self.demand)
+            if choice is None and find_gap and origin.at <= now + GAP_HORIZON:
                 since = self.no_work_since.get(did, now)
                 waiting[did] = since
                 if now - since >= RELAX_AFTER:
                     relaxed = candidate_blocks(pool, doubles, relaxed=True, capacity=driver.passenger_limit)
-                    choice = choose_gap(relaxed, origin, future, end,
-                                        RELAXED_DEADHEAD, paired_only=not fix, demand=self.demand)
+                    choice = choose_shift_gap(relaxed, origin, future, end,
+                                              RELAXED_DEADHEAD, paired_only=not fill, demand=self.demand)
             if choice is None and fix:
                 old, choice = choose_swap(blocks, origin, future, end)
             if choice is not None:
-                reserved.update(t.id for t in choice.trips)
+                trip_ids = tuple(t.trip_id for t in choice.trips)
+                reserved.update(trip_ids)
+                dispatch_proposals[did] = DispatchProposal(
+                    did, driver.car_id, trip_ids, old.trip_id if old else None,
+                )
                 proposals[f"driver {did}"] = (
                     *((f"замена {old.trip_id}",) if old else ("свободное окно",)),
-                    *(t.trip_id for t in choice.trips),
+                    *trip_ids,
                 )
         inputs = {
             "drivers": [
                 {
                     "id": driver.driver_id,
+                    "car_id": driver.car_id,
                     "passenger_limit": driver.passenger_limit,
                     "wheelchair_spaces": driver.wheelchair_spaces,
                     "point": asdict(driver.point) if driver.point else None,
@@ -244,11 +327,22 @@ class RebornPreview:
                 for driver in drivers
             ],
             "assignments": [asdict(assignment) for assignment in assignments],
+            "grid": {
+                trip_id: {
+                    **asdict(timing),
+                    "pickup_deadline": timing.pickup_deadline.isoformat() if timing.pickup_deadline else None,
+                    "dropoff_eta": timing.dropoff_eta.isoformat() if timing.dropoff_eta else None,
+                    "pickup_eta": timing.pickup_eta.isoformat() if timing.pickup_eta else None,
+                }
+                for trip_id, timing in dispatch.grid.items() if trip_id in own
+            },
             "shifts": {driver_id: asdict(shift) for driver_id, shift in shifts.items()},
             "own_trips": [trip_snapshot(trip) for trip in own.values()],
             "no_work_since": {driver_id: since.isoformat() for driver_id, since in self.no_work_since.items()},
+            "demand": [(*cell, count) for cell, count in self.demand.items()],
         }
         self.no_work_since = waiting
+        self.dispatch_proposals = dispatch_proposals
         return proposals, inputs
 
 
@@ -277,6 +371,22 @@ def choose_gap(
         if best_rank is None or rank > best_rank:
             best, best_rank = block, rank
     return best
+
+
+def choose_shift_gap(
+    blocks: list[Block], origin: Stop, future: list[Trip], end: datetime, max_deadhead: int, *,
+    paired_only: bool, demand: dict[tuple[int, int, int], int],
+) -> Block | None:
+    for index in range(len(future) + 1):
+        choice = choose_gap(blocks, origin, future[index:], end, max_deadhead,
+                            paired_only=paired_only, demand=demand)
+        if choice is not None or index == len(future):
+            return choice
+        scheduled = timed_block(Block.of((future[index],)), origin, end)
+        if scheduled is None:
+            return None
+        origin = Stop(scheduled.end, scheduled.end_at)
+    return None
 
 
 def pickup_stop(trip: Trip) -> Stop:

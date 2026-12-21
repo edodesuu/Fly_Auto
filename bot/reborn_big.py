@@ -5,8 +5,10 @@ import logging
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
+from bot.asm import AsmClient
 from bot.models import Trip
 from bot.rules import is_big
 from bot.scanner import Scanner
@@ -37,7 +39,7 @@ class BigQueue:
             )
             return tuple(
                 trip_id for (trip_id,) in db.execute(
-                    "SELECT trip_id FROM big_queue WHERE status = 'candidate' ORDER BY trip_id"
+                    "SELECT trip_id FROM big_queue WHERE status = 'candidate' ORDER BY pickup_at, pay DESC, trip_id"
                 )
             )
 
@@ -51,47 +53,74 @@ class BigQueue:
             )
             return cursor.rowcount == 1
 
-    def confirm(self, owned_ids: set[str]) -> None:
-        """Закрывает попытки только по свежему списку поездок компании."""
+    def confirm(self, confirmed_ids: set[str]) -> bool:
+        """Закрывает попытки по подтверждённым идентификаторам поездок."""
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.executemany(
+            result = db.executemany(
                 "UPDATE big_queue SET status = 'confirmed' WHERE trip_id = ? AND status = 'submitted'",
-                ((trip_id,) for trip_id in owned_ids),
+                ((trip_id,) for trip_id in confirmed_ids),
             )
+            return result.rowcount > 0
 
     def has_pending_attempt(self) -> bool:
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT 1 FROM big_queue WHERE status = 'submitted' LIMIT 1").fetchone() is not None
 
+    async def reconcile_asm(self, asm: AsmClient) -> None:
+        with closing(sqlite3.connect(self.path)) as db:
+            pending = db.execute(
+                "SELECT trip_id, pickup_at FROM big_queue WHERE status = 'submitted'"
+            ).fetchall()
+        for trip_id, pickup_at in pending:
+            rows = await asm.assignments(date.fromisoformat(pickup_at[:10]), include_unassigned=True)
+            matches = [row for row in rows if row.trip_id == trip_id]
+            if len(matches) == 1 and (matches[0].available or bool(matches[0].driver_id)):
+                if not self.confirm({trip_id}):
+                    continue
+                if matches[0].available:
+                    log.info("/big: %s зачислен в Confirmed в ASM", trip_id)
+                else:
+                    log.info("/big: %s найден в ASM уже с водителем (статус %s)", trip_id, matches[0].route_status)
+
     async def take_one(
         self, scanner: Scanner, provider_id: int, candidates: tuple[str, ...],
-        *, enabled: Callable[[], bool],
+        *, enabled: Callable[[], bool], asm: AsmClient,
     ) -> None:
         if not candidates and not self.has_pending_attempt():
             return
-        owned = {trip.trip_id for trip in await scanner.own_trips(provider_id, refresh=True)}
-        self.confirm(owned)
+        await self.reconcile_asm(asm)
         if self.has_pending_attempt():
             return
-        trip_id = next((candidate for candidate in candidates if candidate not in owned), None)
-        if trip_id is None or not enabled():
+        if not candidates or not enabled():
             return
+        owned = {trip.trip_id for trip in await scanner.own_trips(provider_id)}
+        eligible = set(candidates) - owned
+        if not eligible or not enabled():
+            return
+        trip_id = None
         process = await asyncio.create_subprocess_exec(
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-            str(Path(__file__).with_name("take_trip.ps1")), trip_id,
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File",
+            str(Path(__file__).with_name("take_trip.ps1")),
+            "-Candidates", ",".join(candidate for candidate in candidates if candidate in eligible),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
         )
         assert process.stdout is not None
         try:
             async with asyncio.timeout(25):
-                if (await process.stdout.readline()).strip() != b"ready":
+                prefix, _, reported = (await process.stdout.readline()).strip().partition(b" ")
+                trip_id = reported.decode("ascii", errors="replace")
+                if prefix == b"reloaded":
+                    log.info("/big: обновлена вкладка Marketplace, повторим проверку в следующем скане")
+                    return
+                if prefix != b"ready" or trip_id not in eligible:
+                    log.warning("/big: подходящие строки сейчас недоступны в открытой таблице Firefox")
                     return
                 if not enabled() or not self.mark_submitted(trip_id):
                     return
                 await process.communicate(b"agree\n")
-                log.info("/big: попытка %s требует сверки со списком поездок компании", trip_id)
+                log.info("/big: отправлено взятие %s, ждём появления в ASM", trip_id)
         except TimeoutError:
-            log.warning("/big: истекло время операции Sentry для %s", trip_id)
+            log.warning("/big: истекло время операции Sentry (%s)", trip_id or "подготовка")
         finally:
             if process.returncode is None:
                 try:

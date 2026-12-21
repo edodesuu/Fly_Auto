@@ -3,39 +3,54 @@
 import asyncio
 import logging
 import os
+from html import escape
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
+from aiogram.filters import Command
 
 from bot.access import AllowListMiddleware
 from bot.asm import AsmClient, read_asm_config
+from bot.asm_grid import read_grid
 from bot.config import Settings, load_settings
-from bot.notifier import broadcast, notify_market, replan_watches, watch_cancellations
+from bot.handlers import token
+from bot.notifier import broadcast, watch_cancellations
 from bot.reborn_handlers import COMMANDS as REBORN_COMMANDS, RebornSettings, router as reborn_router
 from bot.reborn_history import PreviewHistory
 from bot.reborn_planning import DispatchSnapshot, RebornPreview
 from bot.dispatch import now_ny
 from bot.scanner import Scanner
-from bot.sentry import CaptchaRequiredError, SentryClient, SessionTakenError
+from bot.sentry import CaptchaRequiredError, SentryClient, SessionTakenError, UnauthorizedError
 from bot.state import BotState
-from bot.steal_handlers import watch_steals
-from bot.triplink import TriplinkClient, TriplinkError
 
 log = logging.getLogger("bot")
 
 
 async def dispatch_loop(bot: Bot, settings: Settings, state: BotState, asm: AsmClient,
-                        preview: RebornPreview) -> None:
+                        preview: RebornPreview, *, ui_read: bool = False) -> None:
     while True:
         started = asyncio.get_running_loop().time()
         try:
             day = now_ny().date()
             drivers = await asm.drivers()
-            assignments = await asm.assignments(day)
+            assignments = await asm.assignments(day, include_unassigned=True)
             shifts = await asm.shifts(day)
-            preview.dispatch = DispatchSnapshot(day, shifts, assignments, drivers)
+            grid = await read_grid(day) if ui_read else {}
+            snapshot = DispatchSnapshot(day, shifts, assignments, drivers, grid)
+            preview.dispatch = snapshot
+            confirmed = preview.observe_assignments(snapshot)
+            if confirmed:
+                names = {driver.driver_id: driver.name for driver in drivers}
+                messages = [
+                    (f"ASM подтвердил назначение: {escape(', '.join(proposal.trips))} → "
+                     f"{escape(names.get(proposal.driver_id, proposal.driver_id))}"
+                     + (f"\n{escape(proposal.replace_trip)} остался у компании"
+                        if proposal.replace_trip else ""), None)
+                    for proposal in confirmed
+                ]
+                await broadcast(bot, set(settings.allowed_user_ids) - state.paused, lambda _chat: messages)
             await watch_cancellations(bot, set(settings.allowed_user_ids), state, asm)
         except Exception:
             preview.dispatch = None
@@ -45,29 +60,20 @@ async def dispatch_loop(bot: Bot, settings: Settings, state: BotState, asm: AsmC
 
 async def scan_loop(
     bot: Bot, settings: Settings, scanner: Scanner, state: BotState, asm: AsmClient | None,
-    triplink: TriplinkClient | None,
     reborn_settings: RebornSettings,
     preview: RebornPreview,
 ) -> None:
     while True:
         started = asyncio.get_running_loop().time()
         try:
-            await watch_steals(bot, state, triplink)
-        except TriplinkError as e:
-            log.warning("triplink: %s", e)
-        except Exception:  # noqa: BLE001 — сбой triplink не должен останавливать скан sentry
-            log.exception("Ошибка /steal")
-        try:
-            result = await scanner.scan()
+            result = await scanner.scan(include_groups=False)
             state.last_error = None
             state.captcha_notified = False
-            log.info("Скан: на бирже %d, новых %d, триплов/мульти %d",
-                     result.total, len(result.fresh), len(result.new_groups))
-            await notify_market(bot, set(settings.allowed_user_ids), state, result)
-            await replan_watches(bot, scanner, state, asm, settings.sentry_provider_id)
+            log.info("Скан Sentry: на бирже %d, новых %d", result.total, len(result.fresh))
             await preview.scan(
                 scanner, settings.sentry_provider_id, reborn_settings.snapshot(),
                 big_still_enabled=lambda: reborn_settings.enabled("big"),
+                asm=asm,
             )
         except CaptchaRequiredError as e:
             state.last_error = str(e)
@@ -79,6 +85,14 @@ async def scan_loop(
         except SessionTakenError as e:
             state.last_error = str(e)
             log.warning("Sentry: %s", e)
+        except UnauthorizedError as e:
+            state.last_error = str(e)
+            log.warning("Sentry: %s", e)
+            if reborn_settings.enabled("big") and not state.captcha_notified:
+                state.captcha_notified = True
+                await broadcast(bot, set(settings.allowed_user_ids), lambda _chat: [
+                    ("Для /big подключи текущую сессию Firefox через /token или SENTRY_AUTH.", None),
+                ])
         except Exception as e:  # noqa: BLE001 — цикл не должен падать от сбоя сети/sentry
             state.last_error = str(e)
             log.exception("Ошибка скана")
@@ -96,29 +110,28 @@ async def main() -> None:
     state = BotState()
     asm = AsmClient(read_asm_config(), settings.asm_db_password) if settings.asm_db_password else None
     if asm is None:
-        log.warning("ASM_DB_PASSWORD не задан: /driver отключён")
-    triplink = None
-    if settings.triplink_token or (settings.triplink_login and settings.triplink_password):
-        triplink = TriplinkClient(settings.triplink_login, settings.triplink_password, settings.triplink_token)
-    else:
-        log.warning("TRIPAI_LOGIN/TRIPAI_PASSWD не заданы: /steal отключён")
+        log.warning("ASM_DB_PASSWORD не задан: /big не сможет подтверждать взятие")
     bot = Bot(settings.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     reborn_settings = RebornSettings(Path("data/reborn.sqlite3"))
+    client.allow_login = lambda: not reborn_settings.enabled("big")
     dp = Dispatcher(scanner=scanner, bot_state=state, asm=asm, provider_id=settings.sentry_provider_id,
-                    triplink=triplink, reborn_settings=reborn_settings,
-                    driver_choices={})
+                    reborn_settings=reborn_settings,
+                    driver_choices={}, sentry=client)
     access = AllowListMiddleware(settings.allowed_user_ids)
     dp.message.outer_middleware(access)
     dp.callback_query.outer_middleware(access)
+    dp.message.register(token, Command("token"))
     dp.include_router(reborn_router)
     await bot.set_my_commands(REBORN_COMMANDS)
     preview = RebornPreview(
         PreviewHistory(reborn_settings.path.with_name("reborn_history.sqlite3")),
-        live_big=os.getenv("REBORN_BIG_LIVE") == "1",
+        live_big=asm is not None,
     )
-    tasks = [asyncio.create_task(scan_loop(bot, settings, scanner, state, asm, triplink, reborn_settings, preview))]
+    tasks = [asyncio.create_task(scan_loop(bot, settings, scanner, state, asm, reborn_settings, preview))]
     if asm is not None:
-        tasks.append(asyncio.create_task(dispatch_loop(bot, settings, state, asm, preview)))
+        tasks.append(asyncio.create_task(dispatch_loop(
+            bot, settings, state, asm, preview, ui_read=os.getenv("REBORN_ASM_UI_READ") == "1",
+        )))
     try:
         await dp.start_polling(bot)
     finally:
@@ -126,8 +139,6 @@ async def main() -> None:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await client.close()
-        if triplink is not None:
-            await triplink.close()
         if asm is not None:
             asm.close()
         await bot.session.close()
